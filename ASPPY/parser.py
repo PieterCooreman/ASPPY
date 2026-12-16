@@ -373,6 +373,11 @@ class Parser:
         return args
 
     def _parse_stmt(self, with_target=None):
+        # Nested blocks (If/For/Do/Select/...) call us with with_target=None.
+        # Inside a With block a leading dot must still bind to the innermost
+        # With object, or `.Item(k) = v` is parsed as a comparison and dropped.
+        if with_target is None:
+            with_target = self._current_with_target()
         self._skip_seps()
 
         # Stray END IF (some code uses: If cond Then ... : End If)
