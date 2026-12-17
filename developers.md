@@ -15,7 +15,7 @@ Python's `site-packages`, and you get five commands on your PATH:
 | `asppy 127.0.0.1 8080 myapp` | run the dev server on your app folder |
 | `asppy-render myapp/default.asp` | render one page to stdout, no server needed |
 | `asppy-check myapp` | render every page and report failures |
-| `asppy-guide` | print this document; `asppy-guide --list` shows all bundled docs |
+| `asppy-guide` | print this document; `asppy-guide --list` shows every docs page on asppy.org |
 
 **Working in a git checkout** of the ASPPY repo - you have `www`, `www_starter`,
 `www_test` and `ASPPY\*.py` on disk. Use the repo-relative forms:

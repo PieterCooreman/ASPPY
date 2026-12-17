@@ -1,32 +1,17 @@
 #!/usr/bin/env python3
-"""Copy the documentation set into ASPPY/guides/ so it ships with the package.
+"""Copy the agent brief and the starter app into the package.
 
-Why this exists
----------------
-GitHub Pages serves the website from ``docs/`` at the repository root, so that
-folder cannot move. But ``pip install asppy`` must also deliver the docs: anyone
-working with ASPPY - human or AI agent - needs ``developers.md`` and the
-prompt builders before they can write a single line, and a runtime nobody can
-learn is not a usable runtime.
+``pip install asppy`` must deliver what an AI agent needs offline:
+``developers.md`` (printed by ``asppy-guide``) and ``www_starter`` (unpacked by
+``asppy-new``). This script mirrors them into ``ASPPY/guides/`` and
+``ASPPY/starter/``, which pyproject.toml declares as package data. The copies
+are committed, so users never run a build step.
 
-So ``docs/`` stays where GitHub Pages needs it and this script mirrors it into
-``ASPPY/guides/``, which is declared as package data in pyproject.toml. The
-copies are committed to git, so users never run a build step - consistent with
-ASPPY's "no build step, ever" promise.
-
-Run this whenever the docs or README change, and always before cutting a
-release::
+The HTML documentation and the prompt builders are no longer kept in this
+repository: they are managed on https://asppy.org.
 
     python tools/sync_guides.py            # sync, report what changed
     python tools/sync_guides.py --check    # verify only, exit 1 if stale
-
-``--check`` is the CI-friendly form: it fails if the packaged copies have
-drifted from the originals, so a release can never ship stale documentation.
-
-Screenshots under docs/screenshots/ are deliberately NOT copied. Only the
-GitHub README references them, and it does so through absolute
-raw.githubusercontent.com URLs, so bundling ~540 KB of PNGs would bloat the
-wheel for no benefit.
 """
 from __future__ import annotations
 
@@ -49,13 +34,6 @@ STARTER_DST_DIR = REPO_ROOT / "ASPPY" / "starter"
 # Markdown files copied from the repo root into ASPPY/guides/.
 ROOT_DOCS = ("developers.md", "README.md")
 
-# Every .html page in docs/ is copied into ASPPY/guides/html/.
-HTML_SRC_DIR = REPO_ROOT / "docs"
-HTML_DST_DIR = GUIDES_DIR / "html"
-
-# Pages that exist only to serve the website and make no sense offline.
-# prompt_builder.html is a meta-refresh stub kept so an old URL keeps working.
-HTML_EXCLUDE = frozenset({"prompt_builder.html"})
 
 
 def planned_copies() -> list[tuple[Path, Path]]:
@@ -67,13 +45,6 @@ def planned_copies() -> list[tuple[Path, Path]]:
         if not src.is_file():
             raise SystemExit(f"sync_guides: expected file is missing: {src}")
         pairs.append((src, GUIDES_DIR / name))
-
-    if not HTML_SRC_DIR.is_dir():
-        raise SystemExit(f"sync_guides: docs folder is missing: {HTML_SRC_DIR}")
-    for src in sorted(HTML_SRC_DIR.glob("*.html")):
-        if src.name in HTML_EXCLUDE:
-            continue
-        pairs.append((src, HTML_DST_DIR / src.name))
 
     if not STARTER_SRC_DIR.is_dir():
         raise SystemExit(f"sync_guides: starter folder is missing: {STARTER_SRC_DIR}")
@@ -95,8 +66,8 @@ def is_stale(src: Path, dst: Path) -> bool:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="sync_guides.py",
-        description="Mirror docs/ and the root markdown files into "
-                    "ASPPY/guides/ so they ship inside the installed package.")
+        description="Mirror developers.md, README.md and www_starter/ into "
+                    "the package so they ship with pip install.")
     ap.add_argument("--check", action="store_true",
                     help="do not write anything; exit 1 if any packaged copy "
                          "is missing or out of date (use this in CI)")

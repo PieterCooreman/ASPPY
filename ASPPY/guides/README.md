@@ -15,8 +15,8 @@
   <a href="#get-started"><strong>Get started</strong></a> &nbsp;·&nbsp;
   <a href="#why-asppy"><strong>Why ASPPY</strong></a> &nbsp;·&nbsp;
   <a href="#built-with-asppy"><strong>Showcase</strong></a> &nbsp;·&nbsp;
-  <a href="https://pietercooreman.github.io/ASPPY/"><strong>Docs</strong></a> &nbsp;·&nbsp;
-  <a href="https://pietercooreman.github.io/ASPPY/presentation.html"><strong>Presentation</strong></a>
+  <a href="https://asppy.org/docs/"><strong>Docs</strong></a> &nbsp;·&nbsp;
+  <a href="https://asppy.org/"><strong>asppy.org</strong></a>
 </p>
 
 # Your Classic ASP. Running anywhere Python runs.
@@ -70,7 +70,7 @@ From source: `git clone https://github.com/PieterCooreman/ASPPY.git && cd ASPPY 
 | `asppy [host] [port] [docroot]` | Serve `.asp` pages over HTTP |
 | `asppy-render PAGE.asp` | Render one page offline for diffing or CI, e.g. `asppy-render www/default.asp --query "id=42" --show-headers` |
 | `asppy-check FOLDER` | Render every `.asp` page and report failures (exits 1, CI friendly) |
-| `asppy-guide` | Developer and agent brief; `--list` shows all bundled docs |
+| `asppy-guide` | Developer and agent brief; `--list` shows the docs on asppy.org |
 
 Every command also works as a module: `python -m ASPPY 0.0.0.0 8080 www`.
 
@@ -108,7 +108,7 @@ ASPPY is newer than every model's training cut-off, so **no LLM knows it out of 
 
 ```bash
 asppy-guide                          # prints developers.md: conventions, object model, gotchas
-asppy-guide --list                   # every bundled document
+asppy-guide --list                   # bundled brief + every page on asppy.org
 asppy-guide --open prompt-builder    # opens a prompt builder in your browser
 ```
 
@@ -119,8 +119,8 @@ Skip this step and the model will invent an API that does not exist. Giving agen
 
 **Prompt builders** generate a complete, ready-to-send prompt:
 
-- [MVC Prompt Builder](https://pietercooreman.github.io/ASPPY/prompt-builder.html) for classic MVC-style ASPPY apps
-- [SPA Prompt Builder](https://pietercooreman.github.io/ASPPY/prompt-builder-SPA.html) for single-page apps with a React front end and an ASPPY back end
+- [MVC Prompt Builder](https://asppy.org/docs/prompt-builder/) for classic MVC-style ASPPY apps
+- [SPA Prompt Builder](https://asppy.org/docs/prompt-builder-spa/) for single-page apps with a React front end and an ASPPY back end
 
 ---
 
@@ -219,7 +219,7 @@ Two deliberate divergences, both chosen so that behaviour is deterministic acros
 - **Default locale is 1033 (en-US)** when nothing is set, rather than the host's system locale.
 - **`CStr(date)` stays ISO** (`2024-03-05 14:07:09`) while no locale has been selected, so apps that concatenate dates into SQL keep working. Selecting a locale switches it to full IIS formatting.
 
-See the [specifications page](https://pietercooreman.github.io/ASPPY/specifications.html) for the supported locale list and details.
+See the [specifications page](https://asppy.org/docs/specifications/) for the supported locale list and details.
 
 ### Character encoding: UTF-8 by default - an intentional break from IIS
 
@@ -251,10 +251,8 @@ Response.Charset = "windows-1252"
 
 | Resource | What it is |
 |---|---|
-| [Documentation](https://pietercooreman.github.io/ASPPY/) | Reference for every object, helper and command |
-| [The Vibe Coder's Guide](https://pietercooreman.github.io/ASPPY/ASPPY_The_Vibe_Coders_Guide.html) | E-book for developers and AI coding tools |
-| [Presentation](https://pietercooreman.github.io/ASPPY/presentation.html) | The ASPPY story in one page |
-| [MVC Prompt Builder](https://pietercooreman.github.io/ASPPY/prompt-builder.html) · [SPA Prompt Builder](https://pietercooreman.github.io/ASPPY/prompt-builder-SPA.html) | Ready-to-send prompts for AI coding tools |
+| [Documentation](https://asppy.org/docs/) | Reference for every object, helper and command |
+| [MVC Prompt Builder](https://asppy.org/docs/prompt-builder/) · [SPA Prompt Builder](https://asppy.org/docs/prompt-builder-spa/) | Ready-to-send prompts for AI coding tools |
 | [Learn ASPPY](https://learnasppy.quickersite.com/) | Beginner-friendly course, built on ASPPY |
 | [ASP Runner](https://pietercooreman.github.io/ASP-Runner/) | Run ASP/VBScript in the browser with WebAssembly, powered by ASPPY |
 

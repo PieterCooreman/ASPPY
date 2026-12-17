@@ -2,9 +2,8 @@
 #
 # The sdist is meant to be a buildable snapshot of the runtime, not a mirror of
 # the git repo: the demo apps (www/, www_starter/, www_test/) ship SQLite
-# databases and the docs/ folder ships ~1 MB of HTML and screenshots. Those live
-# on GitHub - https://github.com/PieterCooreman/ASPPY - and are linked from the
-# README instead.
+# databases, and docs/ only holds brand assets, screenshots and redirect stubs.
+# The documentation itself lives on https://asppy.org.
 
 include LICENSE
 include README.md
