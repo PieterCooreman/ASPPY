@@ -140,4 +140,44 @@ Next
 WriteLine "<p>First value over 100: <strong>" & HtmlEncode(found) & "</strong></p>"
 DemoEnd
 %>
+<h2>With blocks around control flow</h2>
+<%
+' Inside a With block, a leading dot refers to the With object everywhere in
+' the block, also inside nested If / For / Select Case / Do statements.
+' `.Item(key) = value` there is an ASSIGNMENT, never a comparison.
+DemoStart "Assigning .Item / properties inside If, For, Select and Do within With"
+Dim wDict, wIdx, wOk
+Set wDict = Server.CreateObject("Scripting.Dictionary")
+With wDict
+    .Item("direct") = "yes"
+    If True Then
+        .Item("inIf") = "yes"
+    Else
+        .Item("inElse") = "wrong"
+    End If
+    If True Then .Item("singleLineIf") = "yes"
+    For wIdx = 1 To 2
+        .Item("for" & wIdx) = wIdx
+    Next
+    Select Case 2
+        Case 2
+            .Item("inSelect") = "yes"
+    End Select
+    Do While Not .Exists("inDo")
+        .Item("inDo") = "yes"
+    Loop
+End With
+' Check the VALUES, not just Exists(): merely reading a missing key from a
+' Dictionary (as a comparison would) silently adds it with an Empty value.
+wOk = (wDict("direct") = "yes") And (wDict("inIf") = "yes") And Not wDict.Exists("inElse") _
+      And (wDict("singleLineIf") = "yes") And (wDict("for1") = 1) And (wDict("for2") = 2) _
+      And (wDict("inSelect") = "yes") And (wDict("inDo") = "yes")
+Dim wKey, wList : wList = ""
+For Each wKey In wDict.Keys
+    wList = wList & wKey & "=" & wDict(wKey) & "  "
+Next
+WriteLine "<p>Values set: <strong>" & HtmlEncode(wList) & "</strong></p>"
+WriteLine "<p>With-block assignments in nested blocks: <strong>" & IIf(wOk, "PASS", "FAIL") & "</strong></p>"
+DemoEnd
+%>
 <!--#include file="includes/footer.asp"-->

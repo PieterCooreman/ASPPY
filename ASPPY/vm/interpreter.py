@@ -64,7 +64,7 @@ from ..ast_nodes import (
     EndIfStmt,
     ExecuteStmt,
 )
-from ..vb_runtime import vbs_cstr, VBScriptCOMError, VBLong as _VBLong
+from ..vb_runtime import vbs_cstr, VBScriptCOMError, VBLong as _VBLong, vbs_hex_oct_value, VBSingle as _VBSingle
 from .. import vb_datetime
 import datetime as _dt
 import weakref as _weakref
@@ -91,6 +91,20 @@ from ..http_response import ResponseEndException
 from ..server_object import ServerTransferException
 from ..parser import Parser
 from ..ast_nodes import ExitFunctionStmt, ExitSubStmt, ExitPropertyStmt
+
+import os as _os
+
+# Maximum number of nested Sub/Function/Property calls before VBScript error
+# 28 "Out of stack space". Measured on IIS 10 / VBScript 5.8: the
+# limit is about 320 nested frames in total (callers included, +-1), independent
+# of argument and local counts. ASPPY counts all user frames on the call
+# stack and matches that by default; ASPPY_MAX_CALL_DEPTH raises it.
+# runner_vm runs every request on a thread with a large C stack and sizes the
+# Python recursion limit for this depth (ASPPY used to die at ~90 levels).
+try:
+    MAX_CALL_DEPTH = max(100, int(_os.environ.get('ASPPY_MAX_CALL_DEPTH', '320')))
+except ValueError:
+    MAX_CALL_DEPTH = 320
 
 
 # Case-insensitive attribute lookup cache: type(obj) -> {UPPER_NAME: real_name}
@@ -320,7 +334,23 @@ class VBClassDef:
                 inst._owner_thread = threading.get_ident()
             except Exception:
                 pass
+        # Classes with a parameterless Default Property Get / Default Function
+        # get a (weak) handle on the interpreter, so value contexts outside the
+        # VM - CStr(obj), UCase(obj), Len(obj) ... in the runtime library -
+        # can read the default member, as VBScript does.
+        if self.default_zero_arg() is not None:
+            try:
+                inst._default_interp = _weakref.ref(interp)
+            except Exception:
+                pass
         return inst
+
+    def default_zero_arg(self):
+        """The parameterless default member (Property Get or Function), or None."""
+        for p in (self.default_prop_get, self.default_method):
+            if p is not None and len(p.params) == 0:
+                return p
+        return None
 
     def terminate_instance(self, interp: Any, inst: 'VBClassInstance'):
         if getattr(inst, '_terminated', False):
@@ -342,6 +372,7 @@ class VBClassInstance:
     # Class_Terminate handler (new_instance only sets these when one exists).
     _interp_ref = None
     _owner_thread = 0
+    _default_interp = None
 
     def __init__(self, cls: VBClassDef):
         self._cls = cls
@@ -373,6 +404,26 @@ class VBClassInstance:
         except Exception:
             # Never let finalizer errors escape (VBScript ignores them too).
             pass
+
+    def __vbs_default_value__(self):
+        """Value of the parameterless default member; self when there is none.
+
+        Used by vb_runtime.vbs_default_value, i.e. wherever VBScript reads an
+        object in a value context: CStr(obj) on IIS is the default property,
+        never a type name (and certainly not a Python repr)."""
+        ref = self._default_interp
+        interp = ref() if ref is not None else None
+        if interp is None:
+            if self._cls.default_zero_arg() is None:
+                raise_runtime('OBJECT_NOT_SUPPORT')
+            return self
+        dp = self._cls.default_zero_arg()
+        if dp is None:
+            # CStr(obj) / v = obj on a class without a default member is
+            # error 438 on IIS (never the object reference or a type name).
+            raise_runtime('OBJECT_NOT_SUPPORT')
+        v = interp._invoke_class_proc(self, dp, [])
+        return v.get() if isinstance(v, _ByRef) else v
 
     def _can_access_private(self, interp: Any) -> bool:
         return bool(interp._this_stack) and interp._this_stack[-1] is self
@@ -474,11 +525,13 @@ class VBClassInstance:
 
             k = 'SET' if is_set else 'LET'
             p = procs.get(k)
-            if p is None:
+            if p is None and is_set:
                 # fall back: allow LET for SET in this minimal runtime
                 p = procs.get('LET')
             if p is None:
-                raise VBScriptRuntimeError("Property let/set not defined")
+                # Assigning without Set to a property that only has a
+                # Property Set (or vice versa) is error 438 on IIS.
+                raise_runtime('OBJECT_NOT_SUPPORT')
             interp._invoke_class_proc(self, p, [value], by_value_args=True)
             return
 
@@ -857,6 +910,9 @@ class VBInterpreter:
                     rb = right if isinstance(right, (bytes, bytearray)) else vbs_cstr(right).encode('latin-1', errors='replace')
                     return bytes(lb) + bytes(rb)
                 # VBScript: Null & "x" => "x" (& ignores Null, treats as "")
+                # but Null & Null is Null (documented, verified on IIS).
+                if left is VBNull and right is VBNull:
+                    return VBNull
                 ls = "" if left is VBNull else vbs_cstr(left)
                 rs = "" if right is VBNull else vbs_cstr(right)
                 return ls + rs
@@ -946,27 +1002,26 @@ class VBInterpreter:
             l = self.eval_expr(expr.left)
             r = self.eval_expr(expr.right)
             if expr.op in ('=', '<>', '<', '<=', '>', '>='):
+                if _num_vs_str(_scalarize(l), _scalarize(r)) and not (self._is_literal_node(expr.left) or self._is_literal_node(expr.right)):
+                    return _compare_num_lt_str(expr.op, _scalarize(l), _scalarize(r))
                 return _compare(expr.op, l, r)
             if expr.op == '-':
                 # Date arithmetic: date - number => subtract days; date - date => days diff
                 if isinstance(l, (_dt.datetime, _dt.date)) and isinstance(r, (int, float)):
-                    ld = l if isinstance(l, _dt.datetime) else _dt.datetime(l.year, l.month, l.day)
-                    return ld - _dt.timedelta(days=float(r))
+                    return _from_oaserial(_to_oaserial(l) - float(r))
                 if isinstance(l, (_dt.datetime, _dt.date)) and isinstance(r, (_dt.datetime, _dt.date)):
-                    ld = l if isinstance(l, _dt.datetime) else _dt.datetime(l.year, l.month, l.day)
-                    rd = r if isinstance(r, _dt.datetime) else _dt.datetime(r.year, r.month, r.day)
-                    return (ld - rd).total_seconds() / 86400.0
+                    return _to_oaserial(l) - _to_oaserial(r)
                 ln = _try_number(l)
                 rn = _try_number(r)
                 if ln is None or rn is None:
                     raise_runtime('TYPE_MISMATCH')
-                return ln - rn
+                return _ovf(ln - rn)
             if expr.op == '*':
                 ln = _try_number(l)
                 rn = _try_number(r)
                 if ln is None or rn is None:
                     raise_runtime('TYPE_MISMATCH')
-                return ln * rn
+                return _ovf(ln * rn)
             if expr.op == '^':
                 ln = _try_number(l)
                 rn = _try_number(r)
@@ -980,7 +1035,8 @@ class VBInterpreter:
                 if ln is None or rn is None:
                     raise_runtime('TYPE_MISMATCH')
                 if rn == 0:
-                    raise_runtime('DIVISION_BY_ZERO')
+                    # 0 / 0 is Overflow (6) on IIS; x / 0 is Division by zero.
+                    raise_runtime('OVERFLOW' if ln == 0 else 'DIVISION_BY_ZERO')
                 return ln / rn
             if expr.op == '\\':
                 ln = _try_number(l)
@@ -1357,6 +1413,9 @@ class VBInterpreter:
                 rb = right if isinstance(right, (bytes, bytearray)) else vbs_cstr(right).encode('latin-1', errors='replace')
                 return bytes(lb) + bytes(rb)
             # VBScript: Null & "x" => "x" (& ignores Null, treats as "")
+            # but Null & Null is Null (documented, verified on IIS).
+            if left is VBNull and right is VBNull:
+                return VBNull
             ls = "" if left is VBNull else vbs_cstr(left)
             rs = "" if right is VBNull else vbs_cstr(right)
             return ls + rs
@@ -1377,7 +1436,7 @@ class VBInterpreter:
             n = _try_number(v)
             if n is None:
                 raise_runtime('TYPE_MISMATCH')
-            return -n
+            return _ovf(-n)
         if expr.op.upper() == 'NOT':
             # VBScript: Not Null => Null.
             if v is VBNull:
@@ -1480,6 +1539,8 @@ class VBInterpreter:
         l = self._operand(self.eval_expr(expr.left))
         r = self._operand(self.eval_expr(expr.right))
         if expr.op in ('=', '<>', '<', '<=', '>', '>='):
+            if _num_vs_str(l, r) and not (self._is_literal_node(expr.left) or self._is_literal_node(expr.right)):
+                return _compare_num_lt_str(expr.op, l, r)
             return _compare(expr.op, l, r)
 
         # Every arithmetic operator below propagates Null, like IIS does:
@@ -1490,12 +1551,9 @@ class VBInterpreter:
         if expr.op == '-':
             # Date arithmetic: date - number => subtract days; date - date => days diff
             if isinstance(l, (_dt.datetime, _dt.date)) and isinstance(r, (int, float)):
-                ld = l if isinstance(l, _dt.datetime) else _dt.datetime(l.year, l.month, l.day)
-                return ld - _dt.timedelta(days=float(r))
+                return _from_oaserial(_to_oaserial(l) - float(r))
             if isinstance(l, (_dt.datetime, _dt.date)) and isinstance(r, (_dt.datetime, _dt.date)):
-                ld = l if isinstance(l, _dt.datetime) else _dt.datetime(l.year, l.month, l.day)
-                rd = r if isinstance(r, _dt.datetime) else _dt.datetime(r.year, r.month, r.day)
-                return (ld - rd).total_seconds() / 86400.0
+                return _to_oaserial(l) - _to_oaserial(r)
             # number - date: VBScript coerces the Date to its OA serial and
             # returns a Date again (2 - #2020-03-05# => #1779-10-27#).
             if isinstance(r, (_dt.datetime, _dt.date, _dt.time)):
@@ -1503,11 +1561,11 @@ class VBInterpreter:
                 return _from_oaserial(ln - _to_oaserial(r))
             ln = _arith_number(l)
             rn = _arith_number(r)
-            return ln - rn
+            return _ovf(ln - rn)
         if expr.op == '*':
             ln = _arith_number(l)
             rn = _arith_number(r)
-            return ln * rn
+            return _ovf(ln * rn)
         if expr.op == '^':
             ln = _arith_number(l)
             rn = _arith_number(r)
@@ -1525,7 +1583,8 @@ class VBInterpreter:
             ln = _arith_number(l)
             rn = _arith_number(r)
             if rn == 0:
-                raise_runtime('DIVISION_BY_ZERO')
+                # 0 / 0 is Overflow (6) on IIS; x / 0 is Division by zero.
+                raise_runtime('OVERFLOW' if ln == 0 else 'DIVISION_BY_ZERO')
             return ln / rn
         if expr.op == '\\':
             ln = _arith_number(l)
@@ -1551,6 +1610,20 @@ class VBInterpreter:
                 raise_runtime('DIVISION_BY_ZERO')
             return _intdiv_subtype(l, r, math.fmod(li_m, ri_m))
         raise_runtime('INVALID_PROC_CALL') # Unsupported binary op
+
+    def _is_literal_node(self, node) -> bool:
+        """True for a literal (or Const) operand. VBScript converts a literal
+        to the other operand's type before comparing (var 10 = "10" is True),
+        but compares two variables by subtype only (see _compare_num_lt_str)."""
+        while isinstance(node, (ParenExpr, UnaryOp)):
+            if isinstance(node, UnaryOp) and node.op != '-':
+                return False
+            node = node.expr
+        if isinstance(node, (NumberLit, StringLit, BoolLit, DateLit)):
+            return True
+        if isinstance(node, Ident) and node.name in self._consts:
+            return True
+        return False
 
     def _eval_condition(self, cond_expr):
         """Evaluate an If/ElseIf condition with IIS's error semantics.
@@ -1729,6 +1802,13 @@ class VBInterpreter:
 
         if isinstance(stmt, OnErrorResumeNextStmt):
             self.on_error_resume_next = True
+            # Like On Error GoTo 0, the statement also resets Err (VBScript
+            # docs: Err is cleared after an On Error Resume Next statement).
+            try:
+                if getattr(self.ctx, 'Err', None) is not None:
+                    self.ctx.Err.Clear()
+            except Exception:
+                pass
             return
 
         if isinstance(stmt, OnErrorGoto0Stmt):
@@ -1845,6 +1925,22 @@ class VBInterpreter:
         if isinstance(stmt, Assign):
             val = self.eval_expr(stmt.expr)
             tgt = stmt.target
+            # `v = obj` (no Set) stores obj's DEFAULT value, not the reference,
+            # when the class has a parameterless default member. Classes
+            # without one keep the old (lenient) reference copy.
+            if isinstance(val, _ByRef):
+                val = val.get()
+            if isinstance(val, VBClassInstance):
+                # No parameterless default member: Object doesn't support this
+                # property or method (438) on IIS.
+                val = val.__vbs_default_value__()
+            elif not isinstance(val, _VALUE_TYPES) and val is not None:
+                # Host objects with a default property (Err -> Number,
+                # ADODB.Field -> Value, ...) store that VALUE on IIS: r = Err
+                # is a Long, not the Err object.
+                _dn = getattr(val.__class__, '__vbs_default__', None)
+                if _dn:
+                    val = getattr(val, _dn)
             # A plain (Let) assignment reads the object's DEFAULT property.
             # The built-in ASP objects have none, so `r = Request` is error
             # 450 on IIS rather than copying the reference.
@@ -1946,6 +2042,13 @@ class VBInterpreter:
             # object references in VBScript.
             val = self.eval_expr(stmt.expr)
             tgt = stmt.target
+            if isinstance(val, _ByRef):
+                val = val.get()
+            # Set needs an object (or Nothing): Set v = 5, Set v = Empty or
+            # Set v = Array() are Object required (424) on IIS. (A Python None
+            # from a host method is tolerated as Nothing.)
+            if val is not None and not _is_vb_object(val):
+                raise VBScriptCOMError(424, "Object required")
             if isinstance(tgt, Ident):
                 # `With <expr>` desugars to a Set into a generated temp. VBScript
                 # requires an OBJECT there: With "text" / With 5 is error 424
@@ -2199,13 +2302,20 @@ class VBInterpreter:
             it = self.eval_expr(stmt.iterable)
             if hasattr(it, '__iter__'):
                 var_key = stmt.var_name # parser ensures upper
+                ran = False
                 for v in it:
+                    ran = True
                     self._set_ident(var_key, v, is_set=False)
                     try:
                         for s in stmt.body:
                             self.exec_stmt(s)
                     except _ExitFor:
                         break
+                else:
+                    # A For Each that runs to completion leaves its loop
+                    # variable Empty on IIS (Exit For keeps the current item).
+                    if ran:
+                        self._set_ident(var_key, VBEmpty, is_set=False)
                 return
             raise VBScriptRuntimeError(f"For Each target is not iterable: {type(it).__name__}")
 
@@ -2938,6 +3048,8 @@ class VBInterpreter:
             else:
                 frame[pnm] = VBEmpty
 
+        if len(self._locals_stack) >= MAX_CALL_DEPTH:
+            raise_runtime('OUT_OF_STACK')
         prev_onerr = self.on_error_resume_next
         self.on_error_resume_next = False
         self._locals_stack.append(frame)
@@ -2953,6 +3065,8 @@ class VBInterpreter:
             pass
         except _ExitProperty:
             pass
+        except RecursionError:
+            raise VBScriptRuntimeError('OUT_OF_STACK')
         finally:
             # Capture return value before terminating locals; otherwise a
             # returned object could be prematurely Class_Terminate'd.
@@ -3078,6 +3192,25 @@ class VBInterpreter:
                 raise VBScriptRuntimeError('Target is not index-assignable')
             return _ByRef(_get_index, _set_index)
 
+        if isinstance(arg_expr, CallExpr) and isinstance(arg_expr.callee, Ident) and arg_expr.args:
+            # `Swap arr(i), arr(j)`: the parser cannot tell an array element
+            # from a function call, so it produces a CallExpr. When the name
+            # holds an array, VBScript passes the ELEMENT by reference (unlike
+            # Dictionary items or property values, which get a temporary).
+            try:
+                arr = self._get_var_raw(arg_expr.callee.name)
+            except Exception:
+                arr = None
+            if isinstance(arr, VBArray):
+                el_idx = [self.eval_expr(a) for a in arg_expr.args]
+                el_idx = [v.get() if isinstance(v, _ByRef) else v for v in el_idx]
+                el_key = el_idx[0] if len(el_idx) == 1 else el_idx
+                # Validate the subscript now, like VBScript does at call time
+                # (an out-of-range index raises before the callee runs).
+                arr.__vbs_index_get__(el_key)
+                return _ByRef(lambda a=arr, k=el_key: a.__vbs_index_get__(k),
+                              lambda v, a=arr, k=el_key: a.__vbs_index_set__(k, v))
+
         raise VBScriptRuntimeError('ByRef argument must be a variable')
 
 
@@ -3149,6 +3282,8 @@ class VBInterpreter:
             self._current_vbs_src = proc.asp_src
 
         # Global procedures should not resolve unqualified names against class members.
+        if len(self._locals_stack) >= MAX_CALL_DEPTH:
+            raise_runtime('OUT_OF_STACK')
         self._this_stack = []
         self.on_error_resume_next = False
         self._locals_stack.append(frame)
@@ -3164,6 +3299,9 @@ class VBInterpreter:
             pass
         except _ExitProperty:
             pass
+        except RecursionError:
+            _proc_error = True
+            raise VBScriptRuntimeError('OUT_OF_STACK')
         except Exception:
             _proc_error = True
             raise
@@ -3217,9 +3355,9 @@ _OA_EPOCH = _dt.datetime(1899, 12, 30)
 def _to_oaserial(v):
     """Convert a date/datetime/time value to an OLE Automation serial (Double)."""
     if isinstance(v, _dt.datetime):
-        return (v - _OA_EPOCH).total_seconds() / 86400.0
+        return vb_datetime.datetime_to_oa(v)
     if isinstance(v, _dt.date):
-        return (_dt.datetime(v.year, v.month, v.day) - _OA_EPOCH).total_seconds() / 86400.0
+        return vb_datetime.datetime_to_oa(_dt.datetime(v.year, v.month, v.day))
     if isinstance(v, _dt.time):
         return (v.hour * 3600 + v.minute * 60 + v.second + v.microsecond / 1e6) / 86400.0
     return None
@@ -3259,6 +3397,16 @@ _VALUE_TYPES = (int, float, str, bool, bytes, bytearray, _Decimal,
                 _dt.datetime, _dt.date, _dt.time, _dt.timedelta)
 
 
+def _ovf(n):
+    """Integer/Long arithmetic that leaves the Long range becomes a Double,
+    as on IIS: 2147483647 + 1 is Double 2147483648, not an out-of-range Long."""
+    if n.__class__ is int and not (-2147483648 <= n <= 2147483647):
+        return float(n)
+    if isinstance(n, _VBLong) and not (-2147483648 <= n <= 2147483647):
+        return float(n)
+    return n
+
+
 def _plus_str_to_number(s):
     """Numeric interpretation of a string for the '+' operator.
 
@@ -3273,6 +3421,9 @@ def _plus_str_to_number(s):
     t = s.strip()
     if t == "":
         return None
+    hv = vbs_hex_oct_value(t)            # "&H10" + 0 = 16 on IIS
+    if hv is not None:
+        return float(hv)
     try:
         int(t)
     except ValueError:
@@ -3334,7 +3485,7 @@ def _vb_plus(left, right):
     rn = _plus_str_to_number(right) if rstr else _try_number(right)
     if ln is None or rn is None:
         raise_runtime('TYPE_MISMATCH')
-    return ln + rn
+    return _ovf(ln + rn)
 
 
 def _intdiv_subtype(left, right, result):
@@ -3428,17 +3579,12 @@ def _arith_number(v):
     if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
         return _to_oaserial(v)
     if isinstance(v, str):
-        s = v.strip()
-        if s == "":
+        # A string operand always converts to a Double (" 12 " * 1 is
+        # Double on IIS); hex/octal strings are accepted too.
+        n = _plus_str_to_number(v)
+        if n is None:
             raise_runtime('TYPE_MISMATCH')
-        try:
-            return int(s)
-        except ValueError:
-            pass
-        try:
-            return float(s)
-        except ValueError:
-            raise_runtime('TYPE_MISMATCH')
+        return n
     n = _try_number(v)
     if n is None:
         raise_runtime('TYPE_MISMATCH')
@@ -3473,6 +3619,9 @@ def _try_number(v):
             return int(s)
         except Exception:
             pass
+        hv = vbs_hex_oct_value(s)
+        if hv is not None:
+            return hv
         try:
             # Also accepts scientific notation ("1e5"), like CDbl.
             return float(s)
@@ -3517,6 +3666,30 @@ def _try_truthy(v):
     if _dv is not v:
         return _try_truthy(_dv)
     return bool(v)
+
+
+_NUMERIC_TYPES = (int, float, _Decimal)   # bool is an int subclass
+
+
+def _num_vs_str(a, b) -> bool:
+    """One operand is a number (Boolean included), the other a string."""
+    return ((isinstance(a, _NUMERIC_TYPES) and isinstance(b, str)) or
+            (isinstance(a, str) and isinstance(b, _NUMERIC_TYPES)))
+
+
+def _compare_num_lt_str(op: str, a, b):
+    """VBScript comparison of a numeric Variant with a string Variant when
+    neither side is a literal: the number is always LESS than the string, no
+    conversion (documented; verified on IIS: var 10 = var "10" is False and
+    var 100 > var "9" is False)."""
+    a_lt_b = isinstance(a, _NUMERIC_TYPES)
+    if op == '=':
+        return False
+    if op == '<>':
+        return True
+    if op in ('<', '<='):
+        return a_lt_b
+    return not a_lt_b                    # '>' / '>='
 
 
 def _compare(op: str, a, b):
@@ -3569,6 +3742,11 @@ def _compare(op: str, a, b):
     an = None if a_is_empty_str else _try_number(a)
     bn = None if b_is_empty_str else _try_number(b)
     if an is not None and bn is not None:
+        # A Single compared with a Double is compared at Single precision:
+        # CSng(1.1) = 1.1 is True on IIS.
+        if isinstance(a, _VBSingle) or isinstance(b, _VBSingle):
+            an = struct.unpack('f', struct.pack('f', float(an)))[0]
+            bn = struct.unpack('f', struct.pack('f', float(bn)))[0]
         if op == '=':
             return an == bn
         if op == '<>':

@@ -118,6 +118,31 @@ class VBScriptCOMError(VBScriptRuntimeError):
         self.source = str(source or "")
 
 
+def vbs_hex_oct_value(s):
+    """Value of a VBScript hex/octal string ("&HFF", "&O17", "&HFFFF&"),
+    with the same wrap as a literal: up to 16 bits it is a signed Integer
+    (CInt("&HFFFF") = -1 on IIS), up to 32 bits a signed Long. Returns None
+    when the string is not a hex/octal number."""
+    t = s.strip()
+    if len(t) < 3 or t[0] != '&' or t[1] not in 'HhOo':
+        return None
+    body = t[2:]
+    long_suffix = body.endswith('&')
+    if long_suffix:
+        body = body[:-1]
+    try:
+        n = int(body, 16 if t[1] in 'Hh' else 8)
+    except ValueError:
+        return None
+    if n < 0:
+        return None
+    if n <= 0xFFFF and not long_suffix:
+        return n - 0x10000 if n >= 0x8000 else n
+    if n <= 0xFFFFFFFF:
+        return n - 0x100000000 if n >= 0x80000000 else n
+    return None
+
+
 def vbs_default_value(value):
     """Read a host object's DEFAULT property, the way VBScript does.
 
@@ -127,6 +152,10 @@ def vbs_default_value(value):
     __vbs_default__ opt into that here; everything else is returned unchanged
     so callers keep their existing behaviour.
     """
+    hook = getattr(value.__class__, '__vbs_default_value__', None)
+    if hook is not None:
+        # Script errors raised inside the default member propagate, as on IIS.
+        return hook(value)
     dname = getattr(value.__class__, '__vbs_default__', None)
     if dname:
         try:
@@ -182,26 +211,28 @@ def vbs_cstr(value) -> str:
 
         digits = 7 if isinstance(value, VBSingle) else 15
         av = abs(value)
-        # VBScript keeps plain decimal notation for small magnitudes far
-        # longer than most languages: CStr(0.000001) = "0.000001" and even
-        # CStr(0.00000001) = "0.00000001". Scientific notation only kicks in
-        # once the exponent drops below -19 (verified against IIS).
-        if av < 1e-19:
-            # scientific notation: mantissa with (digits-1) decimals, trimmed
-            exp = int(_math.floor(_math.log10(av)))
-            mant = value / (10 ** exp)
-            s = f"{mant:.{digits - 1}f}"
-            # Trim trailing zeros like VBScript tends to
-            if '.' in s:
-                s = s.rstrip('0').rstrip('.')
-            s = f"{s}E{exp:+03d}"
+        # VBScript keeps plain decimal notation for small magnitudes as long
+        # as the fixed form needs at most 15 digits after the decimal point:
+        # CStr(1.5E-10) = "0.00000000015", CStr(1E-15) = "0.000000000000001",
+        # but CStr(1.5E-15) = "1.5E-15" (verified against IIS).
+        exp10 = int(_math.floor(_math.log10(av)))
+        sci = None
+        if exp10 < 0:
+            mtxt = format(value, f'.{digits - 1}e')
+            mant_s, exp_s = mtxt.split('e')
+            exp10 = int(exp_s)
+            if '.' in mant_s:
+                mant_s = mant_s.rstrip('0').rstrip('.')
+            sig = len(mant_s.lstrip('-').replace('.', ''))
+            if (sig - 1) - exp10 > 15:
+                sci = f"{mant_s}E{exp10:+03d}"
+        if sci is not None:
+            s = sci
         else:
             s = format(value, f'.{digits}g')
             if 'e' in s or 'E' in s:
-                # Python switches to exponent form much earlier than VBScript.
-                # For small magnitudes (down to 1E-19) VBScript prints plain
-                # decimals, so re-render those without an exponent.
-                exp10 = int(_math.floor(_math.log10(av)))
+                # Python switches to exponent form much earlier than VBScript;
+                # re-render small magnitudes without an exponent.
                 if exp10 < 0:
                     dec = (digits - 1) - exp10
                     s = f"{value:.{dec}f}"

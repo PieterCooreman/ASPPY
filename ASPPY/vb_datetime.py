@@ -42,6 +42,26 @@ from decimal import Decimal as _Decimal
 _OA_ZERO = _dt.datetime(1899, 12, 30)
 
 
+def datetime_to_oa(dt) -> float:
+    """datetime -> OLE Automation serial (the Double behind a VBScript Date).
+
+    OA dates are sign-magnitude, not linear: the integer part counts days
+    from 30 Dec 1899 and the fraction is the time of day, which ALWAYS moves
+    forward. So 29 Dec 1899 12:00 is -1.5 (not -0.5), as on IIS."""
+    days = (dt.date() - _OA_ZERO.date()).days
+    frac = (dt - _dt.datetime(dt.year, dt.month, dt.day)).total_seconds() / 86400.0
+    return days + frac if days >= 0 else days - frac
+
+
+def oa_to_datetime(serial) -> _dt.datetime:
+    """OLE Automation serial -> datetime (inverse of datetime_to_oa).
+    CDate(-1.5) is 29 Dec 1899 12:00 and CDate(-0.25) is 6:00 AM."""
+    s = float(serial)
+    days = int(s)                       # truncates toward zero
+    frac = abs(s - days)
+    return _OA_ZERO + _dt.timedelta(days=days) + _dt.timedelta(days=frac)
+
+
 def Now():
     return _dt.datetime.now()
 
@@ -131,11 +151,9 @@ def TimeSerial(hour, minute, second):
     mi = int(_date_arg_number(minute))
     s = int(_date_arg_number(second))
     total = h * 3600 + mi * 60 + s
-    total = total % 86400
-    h = total // 3600
-    mi = (total % 3600) // 60
-    s = total % 60
-    return _OA_ZERO.replace(hour=h, minute=mi, second=s)
+    # No wrap-around: TimeSerial(25, 0, 0) is 31 Dec 1899 01:00 on IIS (the
+    # extra hours roll into the date part of the OA serial).
+    return oa_to_datetime(total / 86400.0)
 
 
 def DateAdd(interval, number, date):
@@ -164,7 +182,8 @@ def DateAdd(interval, number, date):
     if itv in ("s",):
         return dt + _dt.timedelta(seconds=n)
 
-    raise VBScriptRuntimeError(f"DateAdd: unsupported interval {interval!r}")
+    # IIS: an unknown interval is Invalid procedure call or argument (5).
+    raise VBScriptCOMError(5, "Invalid procedure call or argument")
 
 
 def DateDiff(interval, date1, date2, firstdayofweek=vbSunday, firstweekofyear=vbFirstJan1):
@@ -207,7 +226,8 @@ def _datediff_raw(interval, date1, date2, firstdayofweek=vbSunday, firstweekofye
     if itv in ("yyyy",):
         return d2.year - d1.year
 
-    raise VBScriptRuntimeError(f"DateDiff: unsupported interval {interval!r}")
+    # IIS: an unknown interval is Invalid procedure call or argument (5).
+    raise VBScriptCOMError(5, "Invalid procedure call or argument")
 
 
 def DatePart(interval, date, firstdayofweek=vbSunday, firstweekofyear=vbFirstJan1):
@@ -238,7 +258,8 @@ def DatePart(interval, date, firstdayofweek=vbSunday, firstweekofyear=vbFirstJan
     if itv == "s":
         return dt.second
 
-    raise VBScriptRuntimeError(f"DatePart: unsupported interval {interval!r}")
+    # IIS: an unknown interval is Invalid procedure call or argument (5).
+    raise VBScriptCOMError(5, "Invalid procedure call or argument")
 
 
 def Weekday(date, firstdayofweek=vbSunday):
@@ -262,10 +283,10 @@ def Weekday(date, firstdayofweek=vbSunday):
 def WeekdayName(weekday, abbreviate=False, firstdayofweek=vbSunday):
     wd = int(weekday)
     if wd < 1 or wd > 7:
-        raise VBScriptRuntimeError("WeekdayName: weekday must be 1..7")
+        raise VBScriptCOMError(5, "Invalid procedure call or argument")
     fdw = int(firstdayofweek) if firstdayofweek is not None else vbSunday
     if fdw < 0 or fdw > 7:
-        raise VBScriptRuntimeError("WeekdayName: firstdayofweek must be 0..7")
+        raise VBScriptCOMError(5, "Invalid procedure call or argument")
     return vb_locale.weekday_name(wd, bool(abbreviate), fdw, vbs_get_lcid())
 
 
@@ -276,7 +297,7 @@ def MonthName(month, abbreviate=False):
         raise VBScriptCOMError(94, "Invalid use of Null")
     m = int(month)
     if m < 1 or m > 12:
-        raise VBScriptRuntimeError("MonthName: month must be 1..12")
+        raise VBScriptCOMError(5, "Invalid procedure call or argument")
     return vb_locale.month_name(m, bool(abbreviate), vbs_get_lcid())
 
 
@@ -305,7 +326,7 @@ def CDate(s):
         return _to_datetime(s)
     # Numbers are OA date serials: CDate(CDbl(d)) round-trips.
     if isinstance(s, (int, float)) and not isinstance(s, bool):
-        base = _OA_ZERO + _dt.timedelta(days=float(s))
+        base = oa_to_datetime(s)
         # Round to whole seconds like VBScript does.
         micro = base.microsecond
         base = base.replace(microsecond=0)
@@ -382,8 +403,7 @@ def _to_datetime(value) -> _dt.datetime:
         return _OA_ZERO + _dt.timedelta(days=-1 if value else 0)
     if isinstance(value, (int, float)):
         # VBScript/OLE Automation date: days since 1899-12-30
-        base = _dt.datetime(1899, 12, 30)
-        return base + _dt.timedelta(days=float(value))
+        return oa_to_datetime(value)
     value = _scalarize(value)
     if value is VBNull:
         # Callers turn this into Null propagation / error 94.
@@ -397,7 +417,7 @@ def _to_datetime(value) -> _dt.datetime:
         # genuinely empty string is a Type Mismatch on IIS.
         return _parse_iso_datetime(value)
     if isinstance(value, _Decimal):
-        return _dt.datetime(1899, 12, 30) + _dt.timedelta(days=float(value))
+        return oa_to_datetime(value)
     raise VBScriptRuntimeError(f"Expected date/time value, got {type(value).__name__}")
 
 
@@ -417,7 +437,7 @@ def _date_arg_number(v, what="argument"):
     if isinstance(v, (int, float, _Decimal)):
         return float(v)
     if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
-        return (_to_datetime(v) - _OA_ZERO).total_seconds() / 86400.0
+        return datetime_to_oa(_to_datetime(v))
     s = vbs_cstr(v).strip()
     if s == "":
         raise VBScriptCOMError(13, "Type mismatch")
@@ -572,6 +592,38 @@ def _days_in_month(year: int, month: int) -> int:
 
 
 def _week_of_year(dt: _dt.datetime, firstdayofweek, firstweekofyear):
-    # Pragmatic: ISO week number, with minimal handling of VBScript flags.
-    # If you need exact VBScript behavior for edge cases, we can refine this.
-    return int(dt.isocalendar().week)
+    """DatePart("ww"): VBScript week numbering, NOT ISO.
+
+    Defaults are firstdayofweek = vbSunday and firstweekofyear = vbFirstJan1,
+    so week 1 is the (Sunday-based) week that contains 1 January and
+    DatePart("ww", #2024-12-31#) is 53 on IIS. vbFirstFourDays /
+    vbFirstFullWeek move week 1 to the first week with >= 4 days / 7 days in
+    the new year. Like VBScript (and VBA), a date before week 1 counts as the
+    last week of the previous year, and late-December dates are never rolled
+    forward into week 1 of the next year.
+    """
+    fdw = int(_date_arg_number(firstdayofweek)) if firstdayofweek is not None else vbSunday
+    if fdw == 0:
+        fdw = vb_locale.first_day_of_week(vbs_get_lcid())
+    fwy = int(_date_arg_number(firstweekofyear)) if firstweekofyear is not None else vbFirstJan1
+    if fwy == 0:
+        fwy = vbFirstJan1
+    if fdw < 1 or fdw > 7 or fwy < 1 or fwy > 3:
+        raise VBScriptCOMError(5, "Invalid procedure call or argument")
+    d = dt.date() if isinstance(dt, _dt.datetime) else dt
+
+    def week1_start(year):
+        jan1 = _dt.date(year, 1, 1)
+        # Position of 1 January within its week: 0 .. 6 (0 = first day).
+        pos = ((jan1.isoweekday() % 7 + 1) - fdw) % 7
+        start = jan1 - _dt.timedelta(days=pos)
+        if fwy == 2 and (7 - pos) < 4:       # vbFirstFourDays
+            start += _dt.timedelta(days=7)
+        elif fwy == 3 and pos != 0:          # vbFirstFullWeek
+            start += _dt.timedelta(days=7)
+        return start
+
+    start = week1_start(d.year)
+    if d < start:
+        start = week1_start(d.year - 1)
+    return (d - start).days // 7 + 1

@@ -4,12 +4,12 @@ from __future__ import annotations
 import datetime as _dt
 import math as _math
 import random as _random
-from decimal import Decimal, ROUND_HALF_EVEN, InvalidOperation
+from decimal import Decimal, ROUND_HALF_EVEN, ROUND_FLOOR, ROUND_DOWN, InvalidOperation
 
 import struct as _struct
 
 from .vb_errors import raise_runtime
-from .vb_runtime import VBSingle, VBLong, VBByte, vbs_cbool, vbs_cstr, vbs_get_lcid, vbs_set_lcid
+from .vb_runtime import VBSingle, VBLong, VBByte, vbs_cbool, vbs_cstr, vbs_get_lcid, vbs_set_lcid, vbs_hex_oct_value
 from . import vb_locale
 from .vm.values import VBEmpty, VBNull, VBNothing
 
@@ -34,17 +34,19 @@ def LCase(string):
     if string is VBNull: return VBNull
     return vbs_cstr(string).lower()
 
+# VBScript's Trim family removes SPACES only (Chr(32)); tabs, CR/LF and
+# non-breaking spaces stay - verified behaviour of IIS, unlike Python's strip().
 def Trim(string):
     if string is VBNull: return VBNull
-    return vbs_cstr(string).strip()
+    return vbs_cstr(string).strip(' ')
 
 def LTrim(string):
     if string is VBNull: return VBNull
-    return vbs_cstr(string).lstrip()
+    return vbs_cstr(string).lstrip(' ')
 
 def RTrim(string):
     if string is VBNull: return VBNull
-    return vbs_cstr(string).rstrip()
+    return vbs_cstr(string).rstrip(' ')
 
 def StrReverse(string):
     # IIS raises Invalid use of Null here rather than propagating Null, unlike
@@ -79,10 +81,16 @@ def Split(expression, delimiter=" ", count=-1, compare=0):
     if s == "": return VBArray([-1], allocated=True, dynamic=True)
     if d == "": return VBArray([0], allocated=True, dynamic=True)
     cnt = int(_to_int(count))
-    if cnt < 0:
+    if cnt == 0: return VBArray([-1], allocated=True, dynamic=True)
+    if compare is not VBNull and int(_to_int(compare)) == 1:
+        # vbTextCompare: the delimiter matches case-insensitively, so
+        # Split("aXbxc", "x", -1, 1) gives a / b / c on IIS.
+        import re as _re
+        parts = _re.split(_re.escape(d), s, maxsplit=0 if cnt < 0 else cnt - 1,
+                          flags=_re.IGNORECASE)
+    elif cnt < 0:
         parts = s.split(d)
     else:
-        if cnt == 0: return VBArray([-1], allocated=True, dynamic=True)
         parts = s.split(d, cnt - 1)
     arr = VBArray(len(parts)-1, allocated=True, dynamic=True)
     for i, p in enumerate(parts):
@@ -97,6 +105,9 @@ def Join(list_var, delimiter=" "):
     if not isinstance(list_var, (VBArray, list, tuple)): raise_runtime('TYPE_MISMATCH')
     items = list_var._items if isinstance(list_var, VBArray) else list_var
     d = vbs_cstr(delimiter)
+    # A Null element is a Type mismatch (13) on IIS, not an empty string.
+    if any(i is VBNull for i in items):
+        raise_runtime('TYPE_MISMATCH')
     return d.join([vbs_cstr(i) for i in items])
 
 
@@ -398,10 +409,12 @@ def ChrB(charcode):
     return bytes([n])
 
 def CByte(expr):
-    if expr is VBNull: raise_runtime('INVALID_USE_OF_NULL')
-    n = int(_to_int(expr))
+    if _scalarize(expr) is VBNull: raise_runtime('INVALID_USE_OF_NULL')
+    # Rounds like CInt (banker's) and returns the Byte subtype (VarType 17).
+    # (CByte(True) is -1 and therefore Overflow, like on IIS.)
+    n = int(_round_bankers(_to_decimal(expr)))
     if n < 0 or n > 255: raise_runtime('OVERFLOW')
-    return n
+    return VBByte(n)
 
 # VBScript Currency range: +/- 922,337,203,685,477.5807 (64-bit scaled int).
 _CUR_MAX = Decimal('922337203685477.5807')
@@ -537,7 +550,9 @@ def InStr(*args):
     # InStr/InStrRev return Long on IIS (TypeName "Long", VarType 3),
     # even for 0 or 1. Verified on IIS 10.
     from .vb_runtime import VBLong
-    return VBLong(_instr_raw(*args))
+    r = _instr_raw(*args)
+    # InStr(Null, "a") is Null on IIS (Null in, Null out).
+    return r if r is VBNull else VBLong(r)
 
 def _instr_raw(*args):
     start = 1
@@ -624,24 +639,52 @@ def Cos(number):
 def Exp(number):
     return _math.exp(float(_to_number(number)))
 
+def _int_fix(number, is_int):
+    """Shared body of Int and Fix. Like VBScript, the result keeps the
+    argument's subtype: Int(Now) is a Date (midnight), Int(1.5) a Double,
+    Int(CCur(1.5)) a Currency, Int(7) the Integer itself; strings convert to
+    Double first. Int rounds down, Fix toward zero (they differ on negatives).
+    """
+    v = _scalarize(number)
+    # VBScript: Int(Null) / Fix(Null) = Null (no error).
+    if v is VBNull: return VBNull
+    if v is VBEmpty or v is None: return 0
+    if isinstance(v, bool): return -1 if v else 0
+    if isinstance(v, int): return v
+    if isinstance(v, Decimal):
+        return v.to_integral_value(rounding=ROUND_FLOOR if is_int else ROUND_DOWN)
+    if isinstance(v, _dt.datetime):
+        mid = _dt.datetime(v.year, v.month, v.day)
+        # Before 30 Dec 1899 a Date is a negative Double whose fraction counts
+        # forward (-1.5 = 29 Dec 1899 12:00), so Int() lands one day earlier.
+        if is_int and mid < _dt.datetime(1899, 12, 30) and v != mid:
+            mid -= _dt.timedelta(days=1)
+        return mid
+    if isinstance(v, _dt.date):
+        return _dt.datetime(v.year, v.month, v.day)
+    if isinstance(v, _dt.time):
+        return _dt.datetime(1899, 12, 30)
+    fn = _math.floor if is_int else _math.trunc
+    if isinstance(v, VBSingle):
+        return VBSingle(float(fn(float(v))) + 0.0)
+    if isinstance(v, float):
+        return float(fn(v)) + 0.0          # + 0.0 turns -0.0 into 0.0
+    return float(fn(float(_to_number(v)))) + 0.0
+
 def Int(number):
-    # VBScript: Int(Null) = Null (no error).
-    if number is VBNull: return VBNull
-    return _math.floor(float(_to_number(number)))
+    return _int_fix(number, True)
 
 def Fix(number):
-    # VBScript: Fix(Null) = Null (no error).
-    if number is VBNull: return VBNull
-    x = float(_to_number(number))
-    return int(x)
+    return _int_fix(number, False)
 
 def _date_to_oaserial(v):
     # OLE Automation date: days since 1899-12-30. A VBScript Date IS a Double.
+    from .vb_datetime import datetime_to_oa
     if isinstance(v, _dt.datetime):
         d = v
     else:  # _dt.date
         d = _dt.datetime(v.year, v.month, v.day)
-    return (d - _dt.datetime(1899, 12, 30)).total_seconds() / 86400.0
+    return datetime_to_oa(d)
 
 def _scalarize(v):
     """Invoke a wrapped value's default-scalar hook (IStringList etc.).
@@ -666,8 +709,9 @@ def _to_number(v):
     # VBScript: CInt("")/CDbl("") is a Type Mismatch; only Empty converts to 0.
     if s == "": raise_runtime('TYPE_MISMATCH')
     if len(s) >= 2 and s[0] == '&' and s[1] in ('H', 'h', 'O', 'o'):
-        try: return int(s.replace('&H','0x').replace('&h','0x').replace('&O','0o').replace('&o','0o'), 0)
-        except: raise_runtime('TYPE_MISMATCH')
+        n = vbs_hex_oct_value(s)
+        if n is None: raise_runtime('TYPE_MISMATCH')
+        return n
     # Numeric strings are interpreted in the current locale, which is what makes
     # CDbl("1,5") 15 under en-US (comma = group separator) but 1.5 under nl-BE,
     # and makes fr-FR reject "1.5" outright. The locale reading is authoritative:
@@ -700,8 +744,9 @@ def _to_decimal(v) -> Decimal:
     if len(s) >= 2 and s[0] == '&' and s[1] in ('H', 'h', 'O', 'o'):
         # VBScript hex/octal strings ("&HFF", "&O77") are valid input to
         # CLng/CInt/CCur etc. Keep behavior identical to _to_number.
-        try: return Decimal(int(s.replace('&H','0x').replace('&h','0x').replace('&O','0o').replace('&o','0o'), 0))
-        except: raise_runtime('TYPE_MISMATCH')
+        n = vbs_hex_oct_value(s)
+        if n is None: raise_runtime('TYPE_MISMATCH')
+        return Decimal(n)
     # Same locale reading as _to_number, so CCur agrees with CDbl.
     norm = vb_locale.normalize_number_string(s, vbs_get_lcid())
     if norm is None: raise_runtime('TYPE_MISMATCH')

@@ -145,7 +145,10 @@ class Lexer:
                     name = "".join(buf).strip()
                     if name == "":
                         raise LexerError(f"Empty bracketed identifier at position {start}")
-                    return Token("IDENT", name, pos)
+                    tok = Token("IDENT", name, pos)
+                    # [Dim], [End] ...: a reserved word escaped as a name.
+                    tok.bracketed = True
+                    return tok
                 buf.append(c2)
             raise LexerError(f"Unterminated bracketed identifier at position {start}")
 
@@ -233,11 +236,16 @@ class Lexer:
                                 continue
                             break
                         n = int(''.join(digits), base)
+                        # A trailing '&' is the Long type suffix: &H8000& is
+                        # Long 32768 (no 16-bit wrap), as on IIS.
+                        long_suffix = self.i < self.n and self.text[self.i] == '&'
+                        if long_suffix:
+                            self.i += 1
                         # VBScript semantics: hex/oct literals wrap to signed
                         # Integer (16-bit) when they fit in 16 bits, otherwise
                         # to signed Long (32-bit): &HFFFF => -1, &H8000 =>
                         # -32768, &HFFFFFFFF => -1, &H10000 => 65536.
-                        if n <= 0xFFFF:
+                        if n <= 0xFFFF and not long_suffix:
                             if n >= 0x8000:
                                 n -= 0x10000
                         elif n <= 0xFFFFFFFF:

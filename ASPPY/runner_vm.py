@@ -184,7 +184,85 @@ def _build_globals_env(ctx: ExecutionContext):
     return env
 
 
+# --- Deep recursion support ---------------------------------------------------
+# Every VBScript call costs ~11 Python frames, so Python's default recursion
+# limit (1000) made recursive VBScript die at ~90 levels, where IIS manages
+# thousands. A request therefore runs on a thread with a large C stack
+# (virtual reservation; memory is only committed when actually used) and with
+# a recursion limit sized for MAX_CALL_DEPTH. Threads that already have such a
+# stack (the HTTP server's request threads, see server.py) are flagged with
+# _asppy_big_stack and run the request inline.
+import sys as _sys
+import threading as _threading
+from .vm.interpreter import MAX_CALL_DEPTH as _MAX_CALL_DEPTH
+
+BIG_STACK_SIZE = 256 * 1024 * 1024
+_stack_size_lock = _threading.Lock()
+
+
+def ensure_recursion_limit() -> None:
+    need = _MAX_CALL_DEPTH * 25 + 2000
+    if _sys.getrecursionlimit() < need:
+        _sys.setrecursionlimit(need)
+
+
+def mark_big_stack_thread() -> None:
+    """Flag the current thread as having a BIG_STACK_SIZE stack."""
+    _threading.current_thread()._asppy_big_stack = True
+
+
+def start_big_stack_thread(target, name=None, daemon=None):
+    """Start a thread with a BIG_STACK_SIZE C stack and return it."""
+    with _stack_size_lock:
+        old = _threading.stack_size()
+        try:
+            _threading.stack_size(BIG_STACK_SIZE)
+        except (ValueError, RuntimeError):
+            old = None
+        try:
+            th = _threading.Thread(target=target, name=name, daemon=daemon)
+            th.start()
+        finally:
+            if old is not None:
+                _threading.stack_size(old)
+    return th
+
+
+def run_with_big_stack(fn, *args, **kwargs):
+    """Run fn(*args, **kwargs) on a big-stack thread (inline if we already are
+    on one) and return its result or re-raise its exception."""
+    ensure_recursion_limit()
+    if getattr(_threading.current_thread(), '_asppy_big_stack', False):
+        return fn(*args, **kwargs)
+    box = {}
+
+    def _runner():
+        mark_big_stack_thread()
+        try:
+            box['result'] = fn(*args, **kwargs)
+        except BaseException as e:  # re-raised on the calling thread
+            box['error'] = e
+
+    th = start_big_stack_thread(_runner, name='asppy-request')
+    th.join()
+    if 'error' in box:
+        raise box['error']
+    return box.get('result')
+
+
 def render_asp_vm(vb_text: str, request=None, session=None, application=None, server=None, session_is_new: bool = False, on_context_created=None) -> RenderResult:
+    """Entry point for executing an ASP request (see _render_asp_vm_impl).
+
+    Runs the request on a big-stack thread so deep VBScript recursion works.
+    The whole request - including thread-local state such as the LCID and
+    the ADO connection list - lives on that one thread."""
+    return run_with_big_stack(
+        _render_asp_vm_impl, vb_text, request=request, session=session,
+        application=application, server=server, session_is_new=session_is_new,
+        on_context_created=on_context_created)
+
+
+def _render_asp_vm_impl(vb_text: str, request=None, session=None, application=None, server=None, session_is_new: bool = False, on_context_created=None) -> RenderResult:
     """Entry point for executing an ASP request.
     
     vb_text: The RAW CONTENT of the requested file (not expanded).

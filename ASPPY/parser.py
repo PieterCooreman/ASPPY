@@ -189,10 +189,16 @@ class Parser:
     def _eat_ident_name(self) -> str:
         """Consume an identifier-like token and return its upper-cased name."""
         name = self.tok.value.upper()
+        self._last_ident_bracketed = (name, bool(getattr(self.tok, 'bracketed', False)))
         self._eat(self.tok.kind)
         return name
 
     def _require_not_reserved_ident(self, name: str, context: str):
+        # A bracketed name ([Dim]) may be a reserved word: legal on IIS.
+        if getattr(self.tok, 'bracketed', False) and str(self.tok.value).upper() == name.upper():
+            return
+        if getattr(self, '_last_ident_bracketed', None) == (name.upper(), True):
+            return
         if name.upper() in _RESERVED_DIM_NAMES:
             self._raise_c('SYNTAX_ERROR', f"Invalid {context} identifier: {name}")
 

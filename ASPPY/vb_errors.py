@@ -47,6 +47,9 @@ COMPILATION_ERRORS = {
 RUNTIME_ERRORS = {
     'INVALID_PROC_CALL': ErrorDef(5, '800A0005', "Invalid procedure call or argument"),
     'OVERFLOW': ErrorDef(6, '800A0006', "Overflow"),
+    # Recursion deeper than MAX_CALL_DEPTH (see vm/interpreter.py), or a
+    # Python RecursionError inside the VM: IIS reports the same error.
+    'OUT_OF_STACK': ErrorDef(28, '800A001C', "Out of stack space"),
     # Raised by `ReDim a(n)` when n < -1. Only -1 is a valid "empty" upper
     # bound (0 elements); anything lower asks for a negative element count,
     # which IIS reports as Out of memory rather than Subscript out of range.

@@ -78,6 +78,15 @@ class VBErr:
         # Note: Err.Raise arguments are raw.
         # Construct a custom ErrorDef on the fly
         hex_code = f"{code & 0xFFFFFFFF:08X}"
+        if not desc:
+            # Err.Raise 5 without a description gets the standard VBScript text,
+            # like IIS ("Invalid procedure call or argument").
+            from .vb_errors import RUNTIME_ERRORS
+            for _d in RUNTIME_ERRORS.values():
+                if _d.number == code:
+                    desc = _d.description
+                    break
+            self.Description = desc
         err_def = ErrorDef(code, hex_code, desc or f"Runtime error {code}")
         
         raise VBScriptRuntimeError(err_def)

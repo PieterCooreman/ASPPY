@@ -30,6 +30,40 @@ VBNull = _Sentinel("VBNull")
 VBNothing = _Sentinel("VBNothing")
 
 
+def _raise_subscript(msg):
+    # msg documents the reason in the source; the error text itself is the
+    # plain IIS one ("Subscript out of range").
+    from ..vb_errors import raise_runtime
+    raise_runtime('SUBSCRIPT_OUT_OF_RANGE')
+
+
+def _vb_subscript(x) -> int:
+    """Convert a subscript the way VBScript does: like CLng, so a Double is
+    rounded half-to-even (a(1.5) is a(2), a(2.5) is a(2)) and a numeric
+    string is accepted. Int()/Fix() return a Double for Double input, so
+    arr(Int(Rnd * n)) depends on this."""
+    if isinstance(x, bool):
+        return -1 if x else 0
+    if isinstance(x, int):
+        return x
+    if isinstance(x, float):
+        return int(round(x))           # Python's round() is banker's rounding
+    if x is VBEmpty:
+        return 0
+    if isinstance(x, str):
+        try:
+            return int(x)
+        except ValueError:
+            return int(round(float(x)))
+    try:
+        from decimal import Decimal
+        if isinstance(x, Decimal):
+            return int(x.to_integral_value())   # default context: half-even
+    except Exception:
+        pass
+    return int(x)
+
+
 class VBArray:
     """VBScript-like array (supports 1-D and multi-D).
 
@@ -84,13 +118,13 @@ class VBArray:
     def _flat_index(self, indices):
         if not self._allocated:
             raise IndexError("Subscript out of range: array is not allocated (no ReDim or empty)")
-        if isinstance(indices, (int, str)):
+        if not isinstance(indices, (list, tuple)):
             indices = [indices]
         if len(indices) != self._dims:
             raise IndexError(
                 f"Subscript out of range: {len(indices)} index(es) given but array has {self._dims} dimension(s)"
             )
-        idxs = [int(x) for x in indices]
+        idxs = [_vb_subscript(x) for x in indices]
         # bounds check
         for d, i in enumerate(idxs):
             if i < 0 or i > self._ubs[d]:
@@ -137,16 +171,15 @@ class VBArray:
             self._allocated = True
             self._alloc_items(fill=VBEmpty)
             return
+        # ReDim Preserve may only change the LAST dimension, and not the
+        # number of dimensions: anything else is Subscript out of range (9)
+        # on IIS.
         if len(new_ubs) != self._dims:
-            # Different number of dimensions with Preserve: use temp array workaround
-            self._redim_preserve_workaround(new_ubs)
-            return
+            _raise_subscript("Subscript out of range: ReDim Preserve cannot change the number of dimensions")
         if self._dims > 1:
             for d in range(self._dims - 1):
                 if new_ubs[d] != self._ubs[d]:
-                    # Non-last dimension changed with Preserve: use temp array workaround
-                    self._redim_preserve_workaround(new_ubs)
-                    return
+                    _raise_subscript("Subscript out of range: ReDim Preserve can only resize the last dimension")
 
         old_items = self._items
         old_ubs = list(self._ubs)

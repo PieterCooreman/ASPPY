@@ -33,6 +33,12 @@ class ExecutionContext:
                     return proc
             except Exception:
                 pass
-            return interp._get_var_raw(n)
+            v = interp._get_var_raw(n)
         except Exception:
-            return VBEmpty
+            v = None
+        # GetRef of a name that is not a Sub/Function is Invalid procedure
+        # call or argument (5) on IIS - it never returns Empty.
+        from ..vb_errors import raise_runtime
+        if v is None or v is VBEmpty or isinstance(v, (str, int, float, bool)):
+            raise_runtime('INVALID_PROC_CALL')
+        return v

@@ -798,7 +798,9 @@ class ScriptingDictionary:
 
     @property
     def Count(self):
-        return len(self._d)
+        # Dictionary.Count is a Long on IIS (TypeName "Long" even for 3).
+        from .vb_runtime import VBLong
+        return VBLong(len(self._d))
 
     @property
     def CompareMode(self):

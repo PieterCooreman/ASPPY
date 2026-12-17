@@ -29,7 +29,7 @@ from ASPPY.http_response import RenderResult, Response, ResponseEndException
 from ASPPY.server_object import Server, ServerTransferException
 from ASPPY.asp_include import IncludeError
 from ASPPY.vb_err import VBErr
-from ASPPY.runner_vm import render_asp_vm, exec_file_granular
+from ASPPY.runner_vm import render_asp_vm, exec_file_granular, mark_big_stack_thread, start_big_stack_thread
 
 _store_lock = threading.RLock()
 _session_stores: dict[str, SessionStore] = {}
@@ -362,6 +362,17 @@ class ASPHTTPServer(ThreadingMixIn, HTTPServer):
     def __init__(self, server_address, RequestHandlerClass, docroot: str):
         super().__init__(server_address, RequestHandlerClass)
         self.docroot = docroot
+
+    def process_request(self, request, client_address):
+        # Same as ThreadingMixIn.process_request, but the worker thread gets a
+        # big C stack so deep VBScript recursion works, and is flagged so
+        # render_asp_vm runs the request inline instead of on a helper thread.
+        # (Worker threads are daemon threads - daemon_threads above - so the
+        # mixin's thread bookkeeping for server_close() is not needed.)
+        def _work():
+            mark_big_stack_thread()
+            self.process_request_thread(request, client_address)
+        start_big_stack_thread(_work, daemon=self.daemon_threads)
 
 
 class ASPHTTPServerV6(ASPHTTPServer):
