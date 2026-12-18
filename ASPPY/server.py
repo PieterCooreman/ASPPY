@@ -364,7 +364,12 @@ def _init_session_from_global_asa(app_root: str, app_store: ApplicationStore, se
 class ASPHTTPServer(ThreadingMixIn, HTTPServer):
     # Ensure worker threads don't keep the process alive on Ctrl-C
     daemon_threads = True
-    allow_reuse_address = True
+    # SO_REUSEADDR lets a restarted server bind past sockets in TIME_WAIT on
+    # Linux/macOS. On Windows it means something else: a second process may
+    # bind a port that another server is already listening on and take over
+    # part of its traffic. There, bind exclusively instead (server_bind),
+    # so starting ASPPY on a busy port fails with "address in use".
+    allow_reuse_address = os.name != "nt"
     # Listen backlog: how many new connections the OS may queue before
     # accept(). Python's default of 5 refuses connections from ~50 at once.
     request_queue_size = 128
@@ -372,6 +377,12 @@ class ASPHTTPServer(ThreadingMixIn, HTTPServer):
     def __init__(self, server_address, RequestHandlerClass, docroot: str):
         super().__init__(server_address, RequestHandlerClass)
         self.docroot = docroot
+
+    def server_bind(self):
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if os.name == "nt" and exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
     def process_request(self, request, client_address):
         # Same as ThreadingMixIn.process_request, but the worker thread gets a
