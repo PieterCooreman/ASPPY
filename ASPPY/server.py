@@ -365,6 +365,9 @@ class ASPHTTPServer(ThreadingMixIn, HTTPServer):
     # Ensure worker threads don't keep the process alive on Ctrl-C
     daemon_threads = True
     allow_reuse_address = True
+    # Listen backlog: how many new connections the OS may queue before
+    # accept(). Python's default of 5 refuses connections from ~50 at once.
+    request_queue_size = 128
 
     def __init__(self, server_address, RequestHandlerClass, docroot: str):
         super().__init__(server_address, RequestHandlerClass)

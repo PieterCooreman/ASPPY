@@ -261,21 +261,35 @@ def start_server(cfg):
         return False, f"backend-poort {bport} is al in gebruik; kies een vrije poort"
     env = dict(os.environ)
     env["ASP_PY_ALLOW_LOCALHOST"] = "1"
-    env["STRESS_BACKLOG"] = str(int(cfg.get("backlog", 5)))
+    env["STRESS_BACKLOG"] = str(int(cfg.get("backlog", 128)))
     env["PYTHONUNBUFFERED"] = "1"
     for line in (cfg.get("env") or "").splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip()
     docroot = cfg.get("docroot") or os.path.join(HERE, "www")
+    # De testserver stopt mee wanneer deze app stopt, ook als het venster
+    # gewoon gesloten wordt (anders bleef ze op de achtergrond draaien).
     launcher = (
-        "import os,sys; sys.path.insert(0, sys.argv[1]);"
-        "import ASPPY.server as s;"
-        "s.ASPHTTPServer.request_queue_size = int(os.environ['STRESS_BACKLOG']);"
-        "s.run(sys.argv[2], int(sys.argv[3]), sys.argv[4])"
+        "import os, sys, threading\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "def watch_parent(pid):\n"
+        "    if sys.platform == 'win32':\n"
+        "        import ctypes\n"
+        "        k = ctypes.windll.kernel32\n"
+        "        h = k.OpenProcess(0x00100000, False, pid)\n"
+        "        if h: k.WaitForSingleObject(h, 0xFFFFFFFF)\n"
+        "    else:\n"
+        "        import time\n"
+        "        while os.getppid() == pid: time.sleep(1)\n"
+        "    os._exit(0)\n"
+        "threading.Thread(target=watch_parent, args=(int(sys.argv[5]),), daemon=True).start()\n"
+        "import ASPPY.server as s\n"
+        "s.ASPHTTPServer.request_queue_size = int(os.environ['STRESS_BACKLOG'])\n"
+        "s.run(sys.argv[2], int(sys.argv[3]), sys.argv[4])\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", launcher, REPO, HOST, str(port), docroot],
+        [sys.executable, "-c", launcher, REPO, HOST, str(port), docroot, str(os.getpid())],
         cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     with ST.lock:
