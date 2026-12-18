@@ -146,38 +146,59 @@ class SessionStore:
     def __init__(self):
         # cookie_id -> Session
         self._sessions = {}
+        self._numeric_ids = set()
+        self._next_purge = 0.0
         self._lock = threading.RLock()
         # Numeric SessionID should be hard to guess (aspLite uses it as a
         # same-session token). Keep within signed 32-bit range.
 
+    # Expired and abandoned sessions are swept at most this often. Sweeping on
+    # every request walked every live session under the store lock, so a site
+    # visited by clients that never send the cookie back (crawlers, scrapers,
+    # load tests) slowed down a little more with each new session: with tens of
+    # thousands of sessions a page that took 9 ms took 350+ ms.
+    _PURGE_INTERVAL = 5.0
+
     def _alloc_session_id(self) -> int:
         # Best-effort uniqueness among currently alive sessions.
-        existing = {getattr(s, 'SessionID', None) for s in self._sessions.values()}
         for _ in range(50):
             sid = 1 + secrets.randbelow(2_000_000_000)
-            if sid not in existing:
+            if sid not in self._numeric_ids:
                 return sid
         # Extremely unlikely fallback: allow a collision if we somehow can't find a free one.
         return 1 + secrets.randbelow(2_000_000_000)
 
+    def _drop(self, cookie_id):
+        sess = self._sessions.pop(cookie_id, None)
+        if sess is not None:
+            self._numeric_ids.discard(getattr(sess, 'SessionID', None))
+
+    def _purge(self):
+        now = time.monotonic()
+        if now < self._next_purge:
+            return
+        self._next_purge = now + self._PURGE_INTERVAL
+        for sid, sess in list(self._sessions.items()):
+            if sess._is_expired() or sess._abandoned:
+                self._drop(sid)
+
     def get_or_create(self, session_id: str, new_id_fn):
         with self._lock:
-            # purge expired sessions (simple)
-            to_del = []
-            for sid, sess in list(self._sessions.items()):
-                if sess._is_expired() or sess._abandoned:
-                    to_del.append(sid)
-            for sid in to_del:
-                self._sessions.pop(sid, None)
+            self._purge()
 
             if session_id and session_id in self._sessions:
                 sess = self._sessions[session_id]
-                sess._touch()
-                return sess, False
+                # The sweep is periodic, so check this session itself too.
+                if sess._is_expired() or sess._abandoned:
+                    self._drop(session_id)
+                else:
+                    sess._touch()
+                    return sess, False
 
             cookie_id = new_id_fn()
             numeric_sid = self._alloc_session_id()
             backing = {}
             sess = Session(cookie_id, numeric_sid, backing)
             self._sessions[str(cookie_id)] = sess
+            self._numeric_ids.add(numeric_sid)
             return sess, True
