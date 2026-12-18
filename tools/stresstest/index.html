@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<title>ASPPY stresstest</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #677085; --line: #e2e5ea;
+    --accent: #2f6fde; --good: #1c8a4a; --warn: #b7791f; --bad: #c53030;
+    --s1: #2f6fde; --s2: #d9480f; --s3: #0b8a7a; --s4: #8a3ffc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --panel: #1d2128; --text: #e6e8ec; --muted: #9aa3b2; --line: #2e333c;
+            --accent: #6d9eff; --good: #4cc38a; --warn: #e3b341; --bad: #ff6b6b;
+            --s1: #6d9eff; --s2: #ff8a4c; --s3: #3ccfb8; --s4: #b48cff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 18px 24px 6px; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  header p { margin: 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; padding: 16px 24px 32px; }
+  main > div { min-width: 0; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; }
+  label { display: block; margin: 8px 0 3px; color: var(--muted); font-size: 12px; }
+  input, select, textarea { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+  textarea { font: 12px ui-monospace, Consolas, monospace; min-height: 46px; }
+  .row { display: flex; gap: 8px; } .row > * { flex: 1; }
+  .check { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--text); font-size: 13px; }
+  .check input { width: auto; }
+  button { margin-top: 12px; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--good); } .dot.bad { background: var(--bad); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .err { color: var(--bad); font-size: 13px; margin-top: 8px; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 1300px) { .charts { grid-template-columns: 1fr; } }
+  .chart { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 4px; }
+  .chart h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin: 2px 0 4px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  canvas { width: 100%; height: 190px; display: block; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.knik td { background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  .verdict { padding: 10px 12px; border-radius: 8px; border-left: 4px solid var(--accent); background: var(--bg); margin-bottom: 12px; }
+  .verdict > b { display: block; margin-bottom: 4px; }
+  .diag { margin: 0; padding-left: 18px; } .diag li { margin: 3px 0; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .tag.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+  .tag.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+  .tag.good { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
+  pre.log { max-height: 220px; overflow: auto; margin: 0; font: 11.5px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; color: var(--muted); }
+  .live-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+  .kpis { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; }
+  .kpi { min-width: 90px; } .kpi .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; } .kpi .l { font-size: 12px; color: var(--muted); }
+  .empty { color: var(--muted); padding: 20px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ASPPY stresstest</h1>
+  <p>Belast een aparte ASPPY-instantie op localhost en kijk waar het misloopt. Je live services worden niet aangeraakt: een poort die al in gebruik is, wordt geweigerd.</p>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>1 · Testserver</h2>
+      <div class="row">
+        <div><label>ASPPY-poort</label><input id="port" type="number" value="8197"></div>
+        <div><label>Backend-poort</label><input id="bport" type="number" value="8195"></div>
+      </div>
+      <label>Listen-wachtrij (request_queue_size)</label>
+      <select id="backlog">
+        <option value="5">5 (huidige ASPPY-standaard)</option>
+        <option value="128">128</option>
+        <option value="1024">1024</option>
+      </select>
+      <label>Extra omgevingsvariabelen (één per regel)</label>
+      <textarea id="env" placeholder="ASP_PY_CACHE_SIZE=1000"></textarea>
+      <div class="row">
+        <button id="srvStart">Start server</button>
+        <button id="srvStop" class="secondary">Stop</button>
+      </div>
+      <div style="margin-top:10px" class="status"><span id="srvDot" class="dot"></span><span id="srvText">Niet gestart</span></div>
+      <div id="srvErr" class="err"></div>
+    </section>
+
+    <section>
+      <h2>2 · Test</h2>
+      <label>Pagina</label>
+      <select id="page">
+        <option value="light">Licht: Response.Write</option>
+        <option value="cpu">Rekenzwaar: VBScript-lus</option>
+        <option value="io">Wacht op I/O: trage backend via ServerXMLHTTP</option>
+        <option value="lock">Session + Application.Lock</option>
+        <option value="session">Sessiegeheugen: data in Session</option>
+        <option value="custom">Eigen pad…</option>
+      </select>
+      <div id="pageParam"></div>
+      <label>Gelijktijdige verbindingen (stappen)</label>
+      <input id="levels" value="1, 5, 10, 25, 50, 100, 200, 500">
+      <div class="row">
+        <div><label>Seconden per stap</label><input id="dur" type="number" value="10" min="2"></div>
+        <div><label>Timeout (s)</label><input id="timeout" type="number" value="10" min="1"></div>
+      </div>
+      <label class="check"><input id="keepalive" type="checkbox" checked> Keep-alive (verbinding hergebruiken)</label>
+      <label class="check"><input id="cookies" type="checkbox" checked> Sessiecookie terugsturen</label>
+      <div class="hint" id="pageHint"></div>
+      <div class="row">
+        <button id="runStart">Start test</button>
+        <button id="runStop" class="secondary">Stop test</button>
+      </div>
+      <div id="runErr" class="err"></div>
+    </section>
+
+    <section>
+      <h2>ASPPY-console</h2>
+      <pre class="log" id="log">(leeg)</pre>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <div class="live-head"><h2 style="margin:0">Live</h2><span class="hint" id="liveLabel">Geen test bezig</span></div>
+      <div class="kpis">
+        <div class="kpi"><div class="v" id="kRps">–</div><div class="l">req/s</div></div>
+        <div class="kpi"><div class="v" id="kP95">–</div><div class="l">p95 latency</div></div>
+        <div class="kpi"><div class="v" id="kErr">–</div><div class="l">fouten /s</div></div>
+        <div class="kpi"><div class="v" id="kCpu">–</div><div class="l">CPU ASPPY (100% = 1 kern)</div></div>
+        <div class="kpi"><div class="v" id="kSys">–</div><div class="l">CPU hele machine</div></div>
+        <div class="kpi"><div class="v" id="kMem">–</div><div class="l">geheugen ASPPY</div></div>
+      </div>
+      <div class="charts">
+        <div class="chart"><h3>Doorvoer en fouten per seconde</h3><div class="legend" id="lg1"></div><canvas id="cLive1"></canvas></div>
+        <div class="chart"><h3>CPU</h3><div class="legend" id="lg2"></div><canvas id="cLive2"></canvas></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Resultaat per stap</h2>
+      <div id="verdict"></div>
+      <div class="charts">
+        <div class="chart"><h3>Doorvoer (req/s) per aantal verbindingen</h3><div class="legend" id="lg3"></div><canvas id="cRes1"></canvas></div>
+        <div class="chart"><h3>Latency (ms, log-schaal) per aantal verbindingen</h3><div class="legend" id="lg4"></div><canvas id="cRes2"></canvas></div>
+      </div>
+      <div style="overflow-x:auto; margin-top:12px">
+        <table id="tbl"><thead><tr>
+          <th>Verbindingen</th><th>req/s</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th><th>max ms</th>
+          <th>fouten</th><th>CPU ASPPY</th><th>CPU machine</th><th>geheugen</th><th>handles</th>
+        </tr></thead><tbody><tr><td colspan="11" class="empty">Nog geen resultaten</td></tr></tbody></table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+// ---------- pagina-keuze ----------
+const PAGES = {
+  light:   { param: null, hint: "Meet de ruwe overhead van ASPPY per request." },
+  cpu:     { param: ["n", "Lusdoorgangen", 20000], hint: "20.000 doorgangen is ongeveer 200 ms rekenwerk. Door de GIL kan maar één request tegelijk rekenen." },
+  io:      { param: ["ms", "Wachttijd backend (ms)", 100], hint: "Tijdens het wachten is de GIL vrij, dus dit zou goed moeten schalen. Elke aanroep opent een nieuwe TCP-verbinding naar de backend." },
+  lock:    { param: null, hint: "Schrijft in Session en in een gedeelde teller onder Application.Lock." },
+  session: { param: ["kb", "KB per sessie", 10], hint: "Zet 'Sessiecookie terugsturen' uit: dan maakt elke request een nieuwe sessie en zie je het geheugen groeien." },
+  custom:  { param: ["path", "Pad (bv. /light.asp?x=1)", "/light.asp"], hint: "Een eigen pagina: zet ze in een eigen docroot via ASPPY of kopieer ze naar tools/stresstest/www." },
+};
+function renderParam() {
+  const p = PAGES[$("page").value];
+  $("pageParam").innerHTML = p.param ? `<label>${p.param[1]}</label><input id="pp" value="${p.param[2]}">` : "";
+  $("pageHint").textContent = p.hint;
+}
+$("page").onchange = renderParam; renderParam();
+function buildPath() {
+  const k = $("page").value, v = $("pp") ? $("pp").value.trim() : "";
+  if (k === "custom") return v || "/";
+  let q = PAGES[k].param ? `?${PAGES[k].param[0]}=${encodeURIComponent(v)}` : "";
+  if (k === "io") q += `&bp=${$("bport").value}`;
+  return `/${k}.asp${q}`;
+}
+
+// ---------- API ----------
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+$("srvStart").onclick = async () => {
+  $("srvErr").textContent = ""; $("srvStart").disabled = true;
+  try { render(await api("/api/server/start", { port: +$("port").value, backend_port: +$("bport").value, backlog: +$("backlog").value, env: $("env").value })); }
+  catch (e) { $("srvErr").textContent = e.message; }
+  $("srvStart").disabled = false;
+};
+$("srvStop").onclick = async () => render(await api("/api/server/stop", {}));
+$("runStart").onclick = async () => {
+  $("runErr").textContent = "";
+  const levels = $("levels").value.split(/[ ,;]+/).map(Number).filter(n => n > 0);
+  if (!levels.length) { $("runErr").textContent = "Geef minstens één aantal verbindingen op."; return; }
+  try {
+    render(await api("/api/run", { path: buildPath(), levels, duration: +$("dur").value, timeout: +$("timeout").value,
+      keepalive: $("keepalive").checked, cookies: $("cookies").checked, page: $("page").value }));
+  } catch (e) { $("runErr").textContent = e.message; }
+};
+$("runStop").onclick = async () => render(await api("/api/run/stop", {}));
+
+// ---------- grafieken (canvas, zonder bibliotheken) ----------
+function legend(id, series) {
+  $(id).innerHTML = series.map(s => `<span><i style="background:${s.color}${s.dash ? ';opacity:.6' : ''}"></i>${s.name}</span>`).join("");
+}
+function fmt(v) { return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : (Math.round(v * 10) / 10).toString(); }
+function chart(canvas, xs, series, opt = {}) {
+  const dpr = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const g = canvas.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const L = 44, R = opt.right ? 40 : 10, T = 8, B = 22, pw = W - L - R, ph = H - T - B;
+  g.font = "11px system-ui"; g.fillStyle = css("--muted"); g.strokeStyle = css("--line"); g.lineWidth = 1;
+  if (!xs.length) { g.fillText("geen data", L + pw / 2 - 25, T + ph / 2); return; }
+  const logx = opt.logx, xv = x => logx ? Math.log10(x) : x;
+  const x0 = xv(Math.min(...xs)), x1 = xv(Math.max(...xs)) || 1;
+  const X = x => L + (x1 === x0 ? pw / 2 : (xv(x) - x0) / (x1 - x0) * pw);
+  function axis(list, log, side) {
+    const vals = list.flatMap(s => s.values).filter(v => v != null && isFinite(v) && (!log || v > 0));
+    let lo = log ? Math.min(...vals) : 0, hi = Math.max(...vals, opt.minMax || 1);
+    if (log) { lo = Math.pow(10, Math.floor(Math.log10(lo || 0.1))); hi = Math.pow(10, Math.ceil(Math.log10(hi))); }
+    else hi = niceMax(hi);
+    const Y = v => log ? T + ph - (Math.log10(v) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)) * ph : T + ph - v / hi * ph;
+    const ticks = log ? range(Math.log10(lo), Math.log10(hi)).map(e => Math.pow(10, e)) : [0, .25, .5, .75, 1].map(f => f * hi);
+    ticks.forEach(t => {
+      const y = Y(t);
+      if (side === "l") { g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke(); g.textAlign = "right"; g.fillText(fmt(t), L - 6, y + 4); }
+      else { g.textAlign = "left"; g.fillText(fmt(t), L + pw + 6, y + 4); }
+    });
+    return Y;
+  }
+  const left = series.filter(s => !s.right), right = series.filter(s => s.right);
+  const YL = axis(left, opt.logy, "l"), YR = right.length ? axis(right, false, "r") : null;
+  g.textAlign = "center";
+  const step = Math.max(1, Math.ceil(xs.length / 12));
+  xs.forEach((x, i) => { if (i % step === 0 || i === xs.length - 1) g.fillText(opt.xfmt ? opt.xfmt(x) : x, X(x), H - 6); });
+  for (const s of series) {
+    const Y = s.right ? YR : YL;
+    g.strokeStyle = s.color; g.fillStyle = s.color; g.lineWidth = 2; g.setLineDash(s.dash ? [4, 3] : []);
+    g.beginPath(); let started = false;
+    s.values.forEach((v, i) => {
+      if (v == null || (opt.logy && !s.right && v <= 0)) { started = false; return; }
+      const px = X(xs[i]), py = Y(v);
+      started ? g.lineTo(px, py) : g.moveTo(px, py); started = true;
+    });
+    g.stroke(); g.setLineDash([]);
+    if (opt.points) s.values.forEach((v, i) => { if (v != null && v > 0) { g.beginPath(); g.arc(X(xs[i]), Y(v), 2.5, 0, 7); g.fill(); } });
+  }
+  if (opt.mark != null) {
+    g.strokeStyle = css("--warn"); g.setLineDash([3, 3]); g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(X(opt.mark), T); g.lineTo(X(opt.mark), T + ph); g.stroke(); g.setLineDash([]);
+    g.fillStyle = css("--warn"); g.textAlign = "left"; g.fillText("knikpunt", X(opt.mark) + 4, T + 10);
+  }
+}
+function niceMax(v) { const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
+function range(a, b) { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; }
+
+// ---------- diagnose: waar loopt het mis? ----------
+const ERR_EXPLAIN = {
+  ConnectionRefusedError: "verbinding geweigerd: de listen-wachtrij van ASPPY is vol (kies een grotere wachtrij)",
+  ConnectionResetError: "verbinding verbroken door de server",
+  ConnectionAbortedError: "verbinding afgebroken",
+  IncompleteReadError: "antwoord halverwege afgebroken",
+  timeout: "geen antwoord binnen de timeout",
+  OSError: "netwerkfout aan clientzijde (vaak: tijdelijke poorten op)",
+};
+function diagnose(steps) {
+  if (!steps.length) return null;
+  const base = steps[0], best = Math.max(...steps.map(s => s.rps));
+  let knik = null; const notes = [];
+  for (const s of steps) {
+    const why = [];
+    if (s.error_total > 0) why.push("fouten");
+    if (base.p95 && s.p95 > Math.max(3 * base.p95, base.p95 + 50)) why.push("latency");
+    const prevBest = Math.max(0, ...steps.slice(0, steps.indexOf(s)).map(x => x.rps));
+    if (s !== base && s.rps < 0.85 * prevBest) why.push("doorvoer daalt");
+    if (why.length && knik == null) knik = s.conc;
+    s._why = why;
+  }
+  // GIL-plafond: ASPPY zit rond 1 kern en doorvoer stijgt niet meer
+  const cpuCap = steps.find((s, i) => s.cpu_pct >= 85 && i > 0 && s.rps < steps[i - 1].rps * 1.15);
+  if (cpuCap) notes.push(`<b>GIL-plafond</b> vanaf ${cpuCap.conc} verbindingen: ASPPY gebruikt ${cpuCap.cpu_pct}% van één kern en de doorvoer groeit niet meer. Python voert VBScript maar op één kern tegelijk uit, dus extra verbindingen staan alleen in de rij.`);
+  if (steps[0].cpu_pct >= 80) notes.push(`Al bij ${steps[0].conc} verbinding zit ASPPY aan ${steps[0].cpu_pct}% van een kern: deze pagina is CPU-gebonden en het plafond is ongeveer <b>${fmt(best)} req/s</b>.`);
+  const refused = steps.find(s => s.errors && (s.errors.ConnectionRefusedError || 0) > 0);
+  if (refused) notes.push(`<b>Geweigerde verbindingen</b> vanaf ${refused.conc}: de listen-wachtrij loopt vol. Windows probeert dan opnieuw na 0,5, 1 en 2 s, wat je terugziet als max-latency rond die waarden.`);
+  const busy = steps.find(s => s.sys_pct != null && s.sys_pct >= 70);
+  if (busy) notes.push(`<b>De machine zelf is druk</b> (${busy.sys_pct}% CPU over alle kernen bij ${busy.conc} verbindingen). Andere programma's, zoals LM Studio, kunnen de cijfers beïnvloeden.`);
+  for (const s of steps) for (const [k, v] of Object.entries(s.errors || {})) {
+    if (k.startsWith("HTTP")) { notes.push(`<b>${k}</b> bij ${s.conc} verbindingen (${v}×). Voorbeeld: <code>${esc((s.samples || {})[k] || "")}</code>`); break; }
+  }
+  const timeouts = steps.find(s => (s.errors || {}).timeout);
+  if (timeouts) notes.push(`<b>Timeouts</b> vanaf ${timeouts.conc} verbindingen: requests wachten langer dan ${$("timeout").value} s.`);
+  const mem = steps[steps.length - 1].mem_mb - steps[0].mem_mb;
+  if (mem > 100) notes.push(`Geheugen groeit met ${Math.round(mem)} MB tijdens de test.`);
+  return { knik, notes, best };
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---------- weergave ----------
+let lastJson = "", restored = false;
+function restoreForm(cfg) {
+  // Na een herlaadbeurt: het formulier toont de instellingen van de lopende/laatste test.
+  if (!cfg) return;
+  if (cfg.page && PAGES[cfg.page]) {
+    $("page").value = cfg.page; renderParam();
+    const m = PAGES[cfg.page].param && (cfg.page === "custom" ? [null, cfg.path] : (cfg.path || "").match(new RegExp("[?&]" + PAGES[cfg.page].param[0] + "=([^&]*)")));
+    if (m && $("pp")) $("pp").value = decodeURIComponent(m[1]);
+  }
+  if (cfg.levels) $("levels").value = cfg.levels.join(", ");
+  if (cfg.duration) $("dur").value = cfg.duration;
+  if (cfg.timeout) $("timeout").value = cfg.timeout;
+  $("keepalive").checked = cfg.keepalive !== false; $("cookies").checked = cfg.cookies !== false;
+}
+function render(st) {
+  if (!restored) {
+    restored = true;
+    if (st.run) restoreForm(st.run.cfg);
+    if (st.server.cfg && st.server.cfg.port) { $("port").value = st.server.cfg.port; $("bport").value = st.server.cfg.backend_port; $("backlog").value = st.server.cfg.backlog; }
+  }
+  const s = st.server;
+  $("srvDot").className = "dot " + (s.running ? "on" : (s.exit != null ? "bad" : ""));
+  $("srvText").textContent = s.running ? `Draait op 127.0.0.1:${s.cfg.port} (pid ${s.pid}, wachtrij ${s.cfg.backlog})`
+    : s.exit != null ? `Gestopt (exitcode ${s.exit})` : "Niet gestart";
+  const running = st.run && st.run.state === "running";
+  $("runStart").disabled = running || !s.running; $("runStop").disabled = !running;
+  $("srvStart").disabled = running;
+  const log = st.log.join("\n") || "(leeg)";
+  if ($("log").textContent !== log) { $("log").textContent = log; $("log").scrollTop = 1e9; }
+
+  const run = st.run;
+  const j = JSON.stringify(run);
+  if (j === lastJson) return; lastJson = j;
+  if (!run) return;
+
+  // live
+  const cur = run.current || run.last;
+  const stateTxt = { running: "bezig", done: "klaar", stopped: "gestopt", server_crashed: "ASPPY is gecrasht" }[run.state];
+  $("liveLabel").textContent = cur ? `${run.path} · ${cur.conc} verbindingen · ${stateTxt}` : `${run.path} · ${stateTxt}`;
+  const ticks = cur ? cur.ticks : [];
+  const last = ticks[ticks.length - 1] || {};
+  $("kRps").textContent = last.rps != null ? fmt(last.rps) : "–";
+  $("kP95").textContent = last.p95 != null ? fmt(last.p95) + " ms" : "–";
+  $("kErr").textContent = last.errors != null ? last.errors : "–";
+  $("kCpu").textContent = last.cpu_pct != null ? last.cpu_pct + "%" : "–";
+  $("kSys").textContent = last.sys_pct != null ? last.sys_pct + "%" : "–";
+  $("kMem").textContent = last.mem_mb != null ? Math.round(last.mem_mb) + " MB" : "–";
+  const xt = ticks.map(t => t.t);
+  const L1 = [{ name: "req/s", color: css("--s1"), values: ticks.map(t => t.rps) },
+              { name: "fouten/s (rechts)", color: css("--bad"), right: true, values: ticks.map(t => t.errors) }];
+  legend("lg1", L1); chart($("cLive1"), xt, L1, { right: true, xfmt: x => x + "s" });
+  const L2 = [{ name: "ASPPY (% van 1 kern)", color: css("--s2"), values: ticks.map(t => t.cpu_pct) },
+              { name: "hele machine (%)", color: css("--s3"), values: ticks.map(t => t.sys_pct) }];
+  legend("lg2", L2); chart($("cLive2"), xt, L2, { xfmt: x => x + "s", minMax: 100 });
+
+  // resultaten
+  const steps = run.steps;
+  const d = diagnose(steps);
+  const xs = steps.map(s => s.conc);
+  const R1 = [{ name: "req/s", color: css("--s1"), values: steps.map(s => s.rps) },
+              { name: "fouten (rechts)", color: css("--bad"), right: true, values: steps.map(s => s.error_total) }];
+  legend("lg3", R1); chart($("cRes1"), xs, R1, { logx: true, right: true, points: true, mark: d && d.knik });
+  const R2 = [{ name: "p50", color: css("--s1"), values: steps.map(s => s.p50) },
+              { name: "p95", color: css("--s2"), values: steps.map(s => s.p95) },
+              { name: "p99", color: css("--s4"), values: steps.map(s => s.p99) }];
+  legend("lg4", R2); chart($("cRes2"), xs, R2, { logx: true, logy: true, points: true, mark: d && d.knik });
+
+  const tb = $("tbl").querySelector("tbody");
+  tb.innerHTML = steps.length ? steps.map(s => {
+    const errs = Object.entries(s.errors || {}).map(([k, v]) => `<span class="tag bad" title="${esc(ERR_EXPLAIN[k] || (s.samples || {})[k] || k)}">${k} ${v}</span>`).join(" ");
+    return `<tr class="${d && s.conc === d.knik ? "knik" : ""}"><td>${s.conc}</td><td>${fmt(s.rps)}</td><td>${s.p50 ?? "–"}</td><td>${s.p95 ?? "–"}</td><td>${s.p99 ?? "–"}</td><td>${s.max ?? "–"}</td>
+      <td>${errs || '<span class="tag good">0</span>'}</td><td>${s.cpu_pct ?? "–"}%</td><td>${s.sys_pct ?? "–"}%</td><td>${Math.round(s.mem_mb)} MB</td><td>${s.handles}</td></tr>`;
+  }).join("") : `<tr><td colspan="11" class="empty">Nog geen resultaten</td></tr>`;
+
+  if (d) {
+    const head = d.knik == null ? `Geen knikpunt gevonden tot ${xs[xs.length - 1]} verbindingen.`
+      : `Knikpunt bij ${d.knik} gelijktijdige verbindingen (${steps.find(s => s.conc === d.knik)._why.join(", ")}). Beste doorvoer: ${fmt(d.best)} req/s.`;
+    $("verdict").innerHTML = `<div class="verdict"><b>${head}</b>${d.notes.length ? `<ul class="diag">${d.notes.map(n => `<li>${n}</li>`).join("")}</ul>` : ""}</div>`;
+  } else $("verdict").innerHTML = "";
+}
+
+async function poll() {
+  try { render(await api("/api/status")); } catch (e) { $("srvText").textContent = "App niet bereikbaar"; }
+  setTimeout(poll, 1000);
+}
+poll();
+addEventListener("resize", () => { lastJson = ""; });
+</script>
+</body>
+</html>
