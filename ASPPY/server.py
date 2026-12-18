@@ -309,8 +309,15 @@ def _run_global_asa_body(app_root: str, app_store: ApplicationStore, body: str, 
     env = _build_globals_env(ctx)
     interp = VBInterpreter(ctx, env)
     prog = Parser(body).parse_program()
-    for s in prog:
-        interp.exec_stmt(s)
+    try:
+        for s in prog:
+            interp.exec_stmt(s)
+    finally:
+        # Like IIS: an Application.Lock left open by global.asa is released.
+        try:
+            app_store.app._release_request_locks()
+        except Exception:
+            pass
 
 
 def _ensure_global_asa_compiled(app_root: str, app_store: ApplicationStore):

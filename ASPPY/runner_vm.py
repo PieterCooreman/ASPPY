@@ -421,6 +421,12 @@ def _render_asp_vm_impl(vb_text: str, request=None, session=None, application=No
             interp.end_request_cleanup()
         except Exception: pass
         try:
+            # IIS releases Application.Lock automatically at the end of a page.
+            if application is not None:
+                application._release_request_locks()
+        except Exception:
+            pass
+        try:
             resp.Flush()
         except Exception: pass
         try:

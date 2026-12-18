@@ -105,6 +105,7 @@ class Application:
         self._backing = backing
         self._lock = lock
         self._lock_owner = None
+        self._lock_depth = 0
         self.Contents = ApplicationContents(self._backing)
         self._static_objects = {}
         self.StaticObjects = StaticObjectsCollection(self._static_objects)
@@ -112,14 +113,36 @@ class Application:
     def Lock(self):
         self._lock.acquire()
         self._lock_owner = threading.get_ident()
+        self._lock_depth += 1
 
     def Unlock(self):
         if self._lock_owner == threading.get_ident():
-            self._lock_owner = None
+            self._lock_depth -= 1
+            if self._lock_depth <= 0:
+                self._lock_depth = 0
+                self._lock_owner = None
             try:
                 self._lock.release()
             except RuntimeError:
                 pass
+
+    def _release_request_locks(self):
+        """Release every Application.Lock this thread still holds.
+
+        IIS unlocks the Application object automatically when the page ends
+        (also after an error or Response.End). Without this, a page that
+        forgets Unlock - or fails between Lock and Unlock - would block every
+        later Application.Lock until the server is restarted."""
+        if self._lock_owner != threading.get_ident():
+            return
+        depth = self._lock_depth
+        self._lock_depth = 0
+        self._lock_owner = None
+        for _ in range(depth):
+            try:
+                self._lock.release()
+            except RuntimeError:
+                break
 
     def __vbs_index_get__(self, key):
         return self.Contents.__vbs_index_get__(key)
