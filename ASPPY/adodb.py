@@ -463,6 +463,11 @@ class _SQLiteProviderAdapter(_ADOProviderAdapter):
                 db.row_factory = None
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("PRAGMA foreign_keys=ON")
+                if not in_memory and _SQLITE_MMAP_SIZE > 0:
+                    try:
+                        db.execute(f"PRAGMA mmap_size={_SQLITE_MMAP_SIZE}")
+                    except Exception:
+                        pass
             conn._conn = db
             conn._pool_key = None if in_memory else phys
             conn._is_open = True
@@ -2127,6 +2132,21 @@ try:
         not in ('0', 'false', 'no', 'off')
 except Exception:
     _WAL_CHECKPOINT_ON_IDLE = True
+
+
+# Memory-mapped I/O for SQLite files. Without it SQLite copies every page it
+# reads out of the OS file cache with a ReadFile/read call. When many request
+# threads scan a large database at once, those calls contend inside the
+# Windows kernel: in a live test on a 330 MB database, 50 parallel searches
+# spent 95% of their CPU time in the kernel and each query cost 15x the CPU
+# of a single one. With mmap the pages are read straight from the shared file
+# cache and parallel queries scale. The value is the most bytes of the file
+# SQLite may map (address space, not memory that is allocated). Set
+# ASP_PY_SQLITE_MMAP_SIZE=0 to turn it off.
+try:
+    _SQLITE_MMAP_SIZE = max(0, int(os.environ.get('ASP_PY_SQLITE_MMAP_SIZE', str(1 << 30))))
+except Exception:
+    _SQLITE_MMAP_SIZE = 1 << 30
 
 
 def _is_sqlite_conn(db) -> bool:
