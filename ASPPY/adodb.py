@@ -44,7 +44,7 @@ def _ensure_pyodbc():
             pyodbc = None
     return pyodbc
 
-from .vb_runtime import vbs_cstr, vbs_cbool
+from .vb_runtime import remember_field, vbs_cstr, vbs_cbool
 from .vm.values import VBEmpty, VBNothing, VBNull
 
 # ---------------------------------------------------------------------------
@@ -920,6 +920,9 @@ class ADOField:
     # `rs.Fields("n") & ""` work without writing .Value on IIS.
     __vbs_default__ = 'Value'
 
+    def __vbs_typename__(self):
+        return 'Field'
+
     def __init__(self, name: str, value: Any, col_type: int = adVariant,
                  defined_size: int = 0, owner: 'ADORecordset | None' = None):
         self.Name = name
@@ -1014,6 +1017,13 @@ class ADOField:
 
     @property
     def Value(self):
+        owner = self._owner
+        if owner is not None and not owner._is_addnew:
+            # An edit that has not been saved yet reads back right away.
+            pending = owner._current_edits()
+            if pending and self.Name in pending:
+                return _coerce_field_value(self, _coerce_value(pending[self.Name]))
+            owner._require_current_record()
         # If this field is bound to a recordset row, always reflect current row value.
         if self._row is not None and self._col_idx is not None:
             try:
@@ -1028,11 +1038,8 @@ class ADOField:
     @Value.setter
     def Value(self, v):
         if self._owner is not None:
-            try:
-                self._owner.__vbs_index_set__(self.Name, v)
-                return
-            except Exception:
-                pass
+            self._owner.__vbs_index_set__(self.Name, v)
+            return
         self._value = v
         self._pending = v
 
@@ -1103,6 +1110,9 @@ def _coerce_field_value(field: ADOField, v: Any) -> Any:
 class ADOFields:
     """Collection of ADOField objects for a Recordset row."""
 
+    def __vbs_typename__(self):
+        return 'Fields'
+
     def __init__(self, fields: list[ADOField], owner: 'ADORecordset | None' = None):
         self._fields = fields
         self._owner = owner
@@ -1119,11 +1129,11 @@ class ADOFields:
         if isinstance(key, int) or (isinstance(key, float) and key == int(key)):
             idx = int(key)
             if idx < 0 or idx >= len(self._fields):
-                raise_runtime('ADO_ARGS_WRONG_TYPE', f"Index {idx} out of range")
+                raise_runtime('ADO_ITEM_NOT_FOUND', f"Index {idx} out of range")
             return self._fields[idx]
         k = vbs_cstr(key).lower()
         if k not in self._name_map:
-            raise_runtime('ADO_ARGS_WRONG_TYPE', f"Unknown field: {key}")
+            raise_runtime('ADO_ITEM_NOT_FOUND', f"Unknown field: {key}")
         return self._fields[self._name_map[k]]
 
     def Append(self, name, field_type=None, defined_size=0, attr=None, field_value=None):
@@ -1196,7 +1206,10 @@ class ADORecordset:
         self.ActiveConnection: Optional[ADOConnection] = conn
         self.CursorType: int = adOpenForwardOnly
         self.LockType: int = adLockReadOnly
-        self.CursorLocation: int = 3  # adUseClient
+        self._cursor_location: int = 3  # adUseClient
+        # Set once the page picks a CursorLocation itself. ASPPY defaults to 3
+        # where ADO defaults to 2, so the default must not change the cursor.
+        self._client_cursor: bool = bool(getattr(conn, '_client_cursor', False))
         self.CacheSize: int = 100
         self.MaxRecords: int = 0
         self.PageSize: int = 10
@@ -1209,6 +1222,10 @@ class ADORecordset:
         self._base_rows: Optional[list[tuple]] = None
         self._next_recordsets: list['ADORecordset'] = []
         self._batch_updates: dict[int, dict[str, Any]] = {}
+        self._pending_updates: dict[str, Any] = {}
+        # True between Delete and the next move: the row is already gone from
+        # _rows, so _cur_idx points at its successor.
+        self._row_deleted: bool = False
 
         self._rows: list[tuple] = []
         self._col_names: list[str] = []
@@ -1258,6 +1275,45 @@ class ADORecordset:
                     continue
                 self._col_types[i] = _python_value_to_ado(v)
                 break
+
+    @property
+    def CursorLocation(self) -> int:
+        return self._cursor_location
+
+    @CursorLocation.setter
+    def CursorLocation(self, value):
+        self._cursor_location = int(value)
+        self._client_cursor = self._cursor_location == 3
+
+    # --- Unsaved edits and the current record ---
+
+    def _is_disconnected(self) -> bool:
+        conn = self.ActiveConnection
+        return conn is None or not getattr(conn, '_is_open', False)
+
+    def _current_edits(self) -> dict:
+        """Edits on the current row that have not been written yet."""
+        if self._batch_updates:
+            return self._batch_updates.get(self._cur_idx) or {}
+        return self._pending_updates
+
+    def _require_current_record(self):
+        """Error 3021 when a field is read at BOF/EOF, like ADO."""
+        if self._is_open and not self._is_addnew \
+                and not 0 <= self._cur_idx < len(self._rows):
+            raise_runtime('ADO_BOF_EOF')
+
+    def _before_move(self):
+        """ADO saves an unfinished edit when the current record changes.
+
+        A read-only recordset cannot be edited in ADO. There the edit is
+        dropped, so that it never ends up on another row.
+        """
+        if self._is_addnew or self._pending_updates:
+            if self._is_disconnected() or self.LockType != adLockReadOnly:
+                self.Update()
+            else:
+                self.CancelUpdate()
 
     # --- Navigation ---
 
@@ -1321,11 +1377,32 @@ class ADORecordset:
             pos = int(value)
         except Exception:
             return
+        self._before_move()
+        self._row_deleted = False
         if pos <= 0:
             self._cur_idx = 0
         else:
             self._cur_idx = pos - 1
         self._invalidate_fields_cache()
+
+    @property
+    def AbsolutePage(self) -> int:
+        if not self._is_open or not self._rows:
+            return -1               # adPosUnknown
+        if self._cur_idx < 0:
+            return -2               # adPosBOF
+        if self.EOF:
+            return -3               # adPosEOF
+        return self._cur_idx // max(1, int(self.PageSize)) + 1
+
+    @AbsolutePage.setter
+    def AbsolutePage(self, value):
+        if not self._is_open:
+            raise_runtime('ADO_OBJECT_CLOSED')
+        page = int(value)
+        if page < 1:
+            raise_runtime('ADO_ARGS_WRONG_TYPE', "AbsolutePage: invalid page number")
+        self.AbsolutePosition = (page - 1) * max(1, int(self.PageSize)) + 1
 
     @property
     def Status(self) -> int:
@@ -1341,6 +1418,7 @@ class ADORecordset:
 
     @Sort.setter
     def Sort(self, value):
+        self._before_move()
         self._sort = vbs_cstr(value) if value is not None else ""
         self._refresh_view()
 
@@ -1350,34 +1428,51 @@ class ADORecordset:
 
     @Filter.setter
     def Filter(self, value):
+        self._before_move()
         self._filter = vbs_cstr(value) if value is not None else ""
         self._refresh_view()
 
     def MoveNext(self):
         if self._is_open:
-            self._cur_idx += 1
+            self._before_move()
+            if self._row_deleted:
+                # Already on the row after the deleted one.
+                self._row_deleted = False
+            else:
+                self._cur_idx += 1
         self._bind_fields_row()
 
     def MovePrevious(self):
         if self._is_open:
+            self._before_move()
+            self._row_deleted = False
             self._cur_idx = max(-1, self._cur_idx - 1)
         self._bind_fields_row()
 
     def MoveFirst(self):
         if self._is_open:
+            self._before_move()
+            self._row_deleted = False
             self._cur_idx = 0 if self._rows else 0
         self._bind_fields_row()
 
     def MoveLast(self):
         if self._is_open:
+            self._before_move()
+            self._row_deleted = False
             self._cur_idx = max(0, len(self._rows) - 1)
         self._bind_fields_row()
 
     def Move(self, n, start=None):
         if self._is_open:
+            self._before_move()
+            n = int(n)
             if start is not None:
                 self._cur_idx = int(start) - 1
-            self._cur_idx += int(n)
+            elif self._row_deleted and n > 0:
+                n -= 1
+            self._row_deleted = False
+            self._cur_idx += n
         self._bind_fields_row()
 
     # --- Fields ---
@@ -1424,10 +1519,18 @@ class ADORecordset:
 
     def __vbs_index_get__(self, key) -> Any:
         f = self.Fields.Item(key)
-        return f.Value
+        v = f.Value
+        # See Interpreter._eval_object_ref.
+        remember_field(f, v)
+        return v
 
     def __vbs_index_set__(self, key, value):
         """rs("field") = value  — sets the field on the current row."""
+        if self._col_names:
+            # Validates the name or ordinal (3265) and gives the real name.
+            key = self.Fields.Item(key).Name
+            if not self._is_addnew:
+                self._require_current_record()
         if self._is_addnew:
             self._edit_mode = adEditAdd
             col = vbs_cstr(key)
@@ -1441,7 +1544,7 @@ class ADORecordset:
             # Update-in-place on current row (pending until .Update())
             col = vbs_cstr(key)
             col_lower = col.lower()
-            if self.LockType == adLockBatchOptimistic:
+            if self.LockType == adLockBatchOptimistic and not self._is_disconnected():
                 updates = self._batch_updates.setdefault(self._cur_idx, {})
                 for name, name_lower in zip(self._col_names, self._col_names_lower):
                     if name_lower == col_lower:
@@ -1450,8 +1553,6 @@ class ADORecordset:
                 else:
                     updates[col] = value
             else:
-                if not hasattr(self, '_pending_updates'):
-                    self._pending_updates: dict[str, Any] = {}
                 for name, name_lower in zip(self._col_names, self._col_names_lower):
                     if name_lower == col_lower:
                         self._pending_updates[name] = value
@@ -1485,6 +1586,8 @@ class ADORecordset:
         if isinstance(sql, str) and sql.strip() == "":
             # Disconnected/in-memory recordset (fields may be appended before Open).
             self._original_sql = sql
+            # Always a client-side cursor, so the row count is known.
+            self.CursorType = adOpenStatic
             if self._rows is None:
                 self._rows = []
             self._base_rows = list(self._rows)
@@ -1514,6 +1617,9 @@ class ADORecordset:
             conn.Open()
 
         self._original_sql = self.Source
+        if self._client_cursor or getattr(conn, '_client_cursor', False):
+            # ADO only offers a static cursor on the client side.
+            self.CursorType = adOpenStatic
         self._execute(conn, sql)
         self._invalidate_fields_cache()
 
@@ -1530,6 +1636,8 @@ class ADORecordset:
             self._rows = cursor.fetchall()
             self._base_rows = list(self._rows)
             self._cur_idx = 0
+            self._row_deleted = False
+            self._pending_updates = {}
             self._is_open = True
             self.State = adStateOpen
             # Detect primary key for updates
@@ -1576,6 +1684,8 @@ class ADORecordset:
     def Close(self):
         self._is_open = False
         self.State = adStateClosed
+        self._pending_updates = {}
+        self._row_deleted = False
         self._rows = []
         self._base_rows = []
         self._invalidate_schema_cache()
@@ -1608,6 +1718,8 @@ class ADORecordset:
         return '"' + n.replace('"', '""') + '"'
 
     def AddNew(self):
+        self._before_move()
+        self._row_deleted = False
         self._is_addnew = True
         self._addnew_row = {name: None for name in self._col_names}
         self._edit_mode = adEditAdd
@@ -1622,8 +1734,10 @@ class ADORecordset:
                 new_row = tuple(row.get(c) for c in self._col_names)
                 if self._rows is None:
                     self._rows = []
+                if self._base_rows is None:
+                    self._base_rows = list(self._rows)
                 self._rows.append(new_row)
-                self._base_rows = list(self._rows)
+                self._base_rows.append(new_row)
                 self._cur_idx = len(self._rows) - 1 if self._rows else 0
                 self._is_open = True
                 self.State = adStateOpen
@@ -1638,12 +1752,13 @@ class ADORecordset:
                 for i, name in enumerate(self._col_names):
                     if name in self._pending_updates:
                         row[i] = self._pending_updates[name]
-                self._rows[self._cur_idx] = tuple(row)
-                self._base_rows = list(self._rows)
+                self._replace_current_row(tuple(row))
                 self._pending_updates = {}
                 self._edit_mode = adEditNone
                 self._invalidate_fields_cache()
                 return
+            if self._is_open:
+                return              # nothing to save
             raise_runtime('ADO_OBJECT_CLOSED', "Update: no connection")
         db = _conn_or_raise(conn)
         cur = db.cursor()
@@ -1737,7 +1852,7 @@ class ADORecordset:
                     except ValueError:
                         pass
 
-                self._rows[self._cur_idx] = tuple(row_list)
+                self._replace_current_row(tuple(row_list))
 
             except Exception as e:
                 db.rollback()
@@ -1750,15 +1865,19 @@ class ADORecordset:
     def CancelUpdate(self):
         self._is_addnew = False
         self._addnew_row = {}
-        if hasattr(self, '_pending_updates'):
-            self._pending_updates = {}
+        self._pending_updates = {}
         self._edit_mode = adEditNone
         self._invalidate_fields_cache()
 
     def Delete(self, affect_records=1):
         conn = self.ActiveConnection
-        if conn is None or not conn._is_open:
-            raise_runtime('ADO_OBJECT_CLOSED', "Delete: no connection")
+        if not self._is_open:
+            raise_runtime('ADO_OBJECT_CLOSED')
+        self._require_current_record()
+        if self._is_disconnected():
+            # In-memory recordset: there is no table behind it.
+            self._drop_current_row()
+            return
         if not self._table_name or not self._pk_col:
             raise_runtime('ADO_OBJECT_CLOSED', "Delete: cannot determine table/pk")
         assert self._pk_col is not None
@@ -1771,19 +1890,33 @@ class ADORecordset:
             qpk = self._quote_ident(self._pk_col)
             cur.execute(f"DELETE FROM {qtable} WHERE {qpk}=?", (pk_val,))
             _commit_unless_in_transaction(conn, db)
-            rows = list(self._rows)
-            rows.pop(self._cur_idx)
-            self._rows = rows
-            if self._base_rows is not None:
-                base = list(self._base_rows)
-                base.pop(self._cur_idx)
-                self._base_rows = base
-            if self._cur_idx >= len(self._rows):
-                self._cur_idx = len(self._rows)
-            self._invalidate_fields_cache()
+            self._drop_current_row()
         except Exception as e:
             db.rollback()
             raise_runtime('ADO_UNSPECIFIED', f"Delete error: {e}")
+
+    def _replace_current_row(self, new_row: tuple):
+        old = self._rows[self._cur_idx]
+        self._rows[self._cur_idx] = new_row
+        # A filter or sort gives the base list other positions.
+        for i, r in enumerate(self._base_rows or ()):
+            if r is old:
+                self._base_rows[i] = new_row
+                break
+
+    def _drop_current_row(self):
+        row = self._rows[self._cur_idx]
+        self._rows = self._rows[:self._cur_idx] + self._rows[self._cur_idx + 1:]
+        if self._base_rows is not None:
+            # A filter or sort gives the base list other positions.
+            for i, r in enumerate(self._base_rows):
+                if r is row:
+                    self._base_rows = self._base_rows[:i] + self._base_rows[i + 1:]
+                    break
+        self._pending_updates = {}
+        self._edit_mode = adEditNone
+        self._row_deleted = True
+        self._invalidate_fields_cache()
 
     # --- GetRows ---
 
@@ -1852,6 +1985,8 @@ class ADORecordset:
     def Find(self, criteria, skip=0, search_direction=1, start=None):
         if not self._is_open:
             return
+        self._before_move()
+        self._row_deleted = False
         if start is not None and start != "":
             try:
                 self._cur_idx = int(start)
@@ -1899,6 +2034,8 @@ class ADORecordset:
         if pos < 1 or pos > len(self._rows):
             # ADO reports an invalid bookmark rather than moving anywhere.
             raise_runtime('ADO_ARGS_WRONG_TYPE', "Bookmark: the bookmark is invalid")
+        self._before_move()
+        self._row_deleted = False
         self._cur_idx = pos - 1
         self._invalidate_fields_cache()
 
@@ -2000,7 +2137,8 @@ class ADORecordset:
         rs = ADORecordset(self.ActiveConnection)
         rs.CursorType = self.CursorType
         rs.LockType = self.LockType if lock_type is None else int(lock_type)
-        rs.CursorLocation = self.CursorLocation
+        rs._cursor_location = self._cursor_location
+        rs._client_cursor = self._client_cursor
         rs.PageSize = self.PageSize
         rs.Source = self.Source
         rs._col_names = list(self._col_names)
@@ -2059,6 +2197,7 @@ class ADORecordset:
             rows = _sort_rows(rows, self._sort, self._col_names)
         self._rows = rows
         self._cur_idx = 0
+        self._row_deleted = False
         self._invalidate_fields_cache()
 
     def __str__(self):
@@ -2372,7 +2511,8 @@ class ADOConnection:
         self.ConnectionString: str = ''
         self.ConnectionTimeout: int = 30
         self.CommandTimeout: int = 30
-        self.CursorLocation: int = 3  # adUseClient
+        self._cursor_location: int = 3  # adUseClient
+        self._client_cursor: bool = False   # True once the page sets it to 3
         self.Mode: int = 0
         self.Provider: str = 'SQLite'
         self.DefaultDatabase: str = ''
@@ -2510,6 +2650,15 @@ class ADOConnection:
         except Exception:
             pass
 
+    @property
+    def CursorLocation(self) -> int:
+        return self._cursor_location
+
+    @CursorLocation.setter
+    def CursorLocation(self, value):
+        self._cursor_location = int(value)
+        self._client_cursor = self._cursor_location == 3
+
     def Execute(self, sql: str, records_affected=None, options: int = -1):
         """Execute SQL, returning a Recordset for SELECTs or None for others."""
         if not self._is_open:
@@ -2536,6 +2685,8 @@ class ADOConnection:
                 cur.execute(stmt)
                 if cur.description is not None:
                     rs = ADORecordset(self)
+                    if self._client_cursor:
+                        rs.CursorType = adOpenStatic
                     rs._set_col_names(
                         [d[0] for d in cur.description],
                         [_column_type_to_ado(d[1]) for d in cur.description],
@@ -3049,6 +3200,8 @@ class ADOCommand:
             cur.execute(sql, param_vals)
             if cur.description is not None:
                 rs = ADORecordset(conn)
+                if conn._client_cursor:
+                    rs.CursorType = adOpenStatic
                 rs._set_col_names(
                     [d[0] for d in cur.description],
                     [_column_type_to_ado(d[1]) for d in cur.description],
@@ -3209,7 +3362,7 @@ def _is_readonly_query(sql: str) -> bool:
 
 def _criteria_matcher(criteria: Any, col_names: list[str], source: str = "Filter"):
     crit = vbs_cstr(criteria) if criteria is not None else ""
-    m = re.match(r"\s*\[?(\w+)\]?\s*(=|<>|!=|>=|<=|>|<)\s*(.+)\s*", crit)
+    m = re.match(r"\s*\[?(\w+)\]?\s*(=|<>|!=|>=|<=|>|<|LIKE\b)\s*(.+)\s*", crit, re.I)
     if not m:
         return lambda row: False
     field, op, raw = m.group(1), m.group(2), m.group(3).strip()
@@ -3230,6 +3383,12 @@ def _criteria_matcher(criteria: Any, col_names: list[str], source: str = "Filter
         raise_runtime('ADO_ARGS_WRONG_TYPE', f"ADODB.Recordset.{source}: field not found: {field}")
     if idx < 0:
         raise_runtime('ADO_ARGS_WRONG_TYPE', f"ADODB.Recordset.{source}: field not found: {field}")
+
+    if op.upper() == 'LIKE':
+        # Both * and % are wildcards here; ADO has no single-character one.
+        rx = re.compile(''.join('.*' if ch in '*%' else re.escape(ch)
+                                for ch in vbs_cstr(value)), re.I | re.S)
+        return lambda row: row[idx] is not None and rx.fullmatch(vbs_cstr(row[idx])) is not None
 
     def _cmp(a, b):
         try:
@@ -3283,11 +3442,19 @@ def _sort_rows(
     out = list(rows)
 
     def key_value(v):
-        if v is None:
-            return ""
+        # The leading rank keeps NULLs first and never compares two types
+        # that Python cannot order.
+        if v is None or v is VBNull or v is VBEmpty:
+            return (0, 0)
         if isinstance(v, str):
-            return v.lower()
-        return v
+            return (2, v.lower())
+        if isinstance(v, datetime.datetime):
+            return (3, v.replace(tzinfo=None))
+        if isinstance(v, datetime.date):
+            return (3, datetime.datetime(v.year, v.month, v.day))
+        if isinstance(v, (bytes, bytearray)):
+            return (4, bytes(v))
+        return (1, v)
 
     for idx, desc in reversed(terms):
         out.sort(key=lambda r: key_value(r[idx] if idx < len(r) else None), reverse=desc)

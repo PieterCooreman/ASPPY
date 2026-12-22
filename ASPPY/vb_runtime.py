@@ -143,6 +143,41 @@ def vbs_hex_oct_value(s):
     return None
 
 
+# The recordset field that rs("name") handed out last, per thread. A recordset
+# returns the field's VALUE; Interpreter._eval_object_ref uses this to get at
+# the Field object behind it.
+_last_field = _threading.local()
+
+
+def remember_field(field, value):
+    _last_field.item = (field, value)
+
+
+def clear_last_field():
+    _last_field.item = None
+
+
+def take_last_field(value):
+    """The Field behind `value` if rs("name") just produced it, else None."""
+    last = getattr(_last_field, 'item', None)
+    _last_field.item = None
+    if last is not None and last[1] is value:
+        return last[0]
+    return None
+
+
+def join_surrogates(s: str) -> str:
+    """Combine UTF-16 surrogate pairs into one character.
+
+    VBScript strings are UTF-16, so ChrW(&HD83D) & ChrW(&HDE00) is an emoji.
+    Python keeps the two halves apart and cannot encode them as UTF-8. A half
+    without its partner becomes U+FFFD.
+    """
+    if s.isascii() or not any('\ud800' <= ch <= '\udfff' for ch in s):
+        return s
+    return s.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+
+
 def vbs_default_value(value):
     """Read a host object's DEFAULT property, the way VBScript does.
 

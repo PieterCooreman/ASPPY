@@ -153,7 +153,7 @@ def _build_globals_env(ctx: ExecutionContext):
     env['GETREF'] = lambda name: ctx._getref(name)
     def _create_object(progid):
         # We need to access ctx.Server safely; _build_globals_env's ctx is closed-over.
-        return ctx.Server.CreateObject(vbs_cstr(progid))
+        return ctx.Server._create_object(vbs_cstr(progid))
     env['CREATEOBJECT'] = _create_object
     env['CreateObject'] = _create_object # legacy key if needed
 
