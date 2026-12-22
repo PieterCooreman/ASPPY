@@ -33,21 +33,27 @@ def _lru_put(cache: OrderedDict, key, value):
         cache.popitem(last=False)  # Remove oldest (least recently used)
 
 
-def get_cached_asp_nodes(path, parse_fn):
+def get_cached_asp_nodes(path, parse_fn, cache_key=None):
     """Get parsed nodes for an ASP file, using LRU cache if available.
 
     parse_fn: function(path) -> nodes
 
+    ``cache_key`` separates entries that compile the same file differently -
+    an include fragment inherits the language of the page that includes it, so
+    the same .inc parsed by a VBScript page and by a JScript page must not
+    share one cache slot. It defaults to ``path``.
+
     Uses st_mtime_ns (integer nanoseconds) instead of st_mtime (float seconds)
     to avoid floating-point precision issues on Linux filesystems.
     """
+    key = path if cache_key is None else cache_key
     try:
         mtime_ns = os.stat(path).st_mtime_ns
     except OSError:
         return None
 
     with _cache_lock:
-        entry = _lru_get(_cache, path)
+        entry = _lru_get(_cache, key)
         if entry is not None:
             cached_mtime_ns, nodes = entry
             if cached_mtime_ns == mtime_ns:
@@ -57,7 +63,7 @@ def get_cached_asp_nodes(path, parse_fn):
     nodes = parse_fn(path)
 
     with _cache_lock:
-        _lru_put(_cache, path, (mtime_ns, nodes))
+        _lru_put(_cache, key, (mtime_ns, nodes))
 
     return nodes
 

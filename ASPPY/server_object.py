@@ -45,12 +45,12 @@ def make_asp_error(request_path: str, exc: Exception) -> ASPError:
             except ValueError:
                 pass
         description = exc.description
-        # Distinguish compilation vs runtime if possible
-        # VBScriptCompilationError is a subclass of VBScriptError
-        if "Compilation" in exc.__class__.__name__:
-             category = "ASPPY compilation error"
-        else:
-             category = "ASPPY runtime error"
+        # The error page names the engine that failed: a JScript failure reads
+        # "Microsoft JScript runtime error", exactly as IIS shows it. The
+        # bridge already knows which phrase applies, so use it verbatim.
+        category = getattr(exc, 'asp_category', None) or (
+            "ASPPY compilation error" if "Compilation" in exc.__class__.__name__
+            else "ASPPY runtime error")
 
     elif isinstance(exc, (ParseError, LexerError)):
         # IIS: 800a03ea = VBScript compilation error (syntax)

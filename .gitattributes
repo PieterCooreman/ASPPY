@@ -1,0 +1,17 @@
+# Normalise line endings in the repository so the golden-file tests compare
+# byte-for-byte on Windows, Linux and macOS alike.
+* text=auto eol=lf
+
+# Windows launchers must stay CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.db binary

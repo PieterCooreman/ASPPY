@@ -109,7 +109,7 @@ Changelog = "https://github.com/PieterCooreman/ASPPY/releases"
 version = { attr = "ASPPY.__version__" }
 
 [tool.setuptools]
-packages = ["ASPPY", "ASPPY.vm"]
+packages = ["ASPPY", "ASPPY.vm", "ASPPY.jsscript"]
 
 [tool.setuptools.package-data]
 # Everything a person or an AI agent needs to actually build something, offline:

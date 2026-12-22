@@ -1,0 +1,13 @@
+<html><body>
+<p>Literal "text" &amp; &#1040;&#1041; stays as-is.</p>
+
+<h1>Hello World</h1>
+<ul>
+
+  <li>A</li>
+
+  <li>B</li>
+
+</ul>
+<p>3</p>
+</body></html>

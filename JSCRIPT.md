@@ -1,0 +1,167 @@
+# JScript pages in ASPPY
+
+Classic ASP pages are not always VBScript. `<%@ LANGUAGE="JScript" %>` (or JScript
+inside `<script runat="server">`) is common in older sites, and IIS ships a JScript
+engine for exactly that. Upstream ASPPY only ran VBScript: a page that asked for
+JScript was compiled as VBScript and failed on the first `var`.
+
+This fork adds a **complete JScript engine written in pure Python** and wires it
+into the existing ASP pipeline, so one page - and one application - can mix
+VBScript and JScript, share the ASP intrinsics, and call each other's functions.
+
+```asp
+<%@ LANGUAGE="JScript" %>
+<%
+var total = 0;
+for (var i = 1; i <= 10; i++) { total += i; }
+Response.Write("1..10 = " + total);          // 1..10 = 55
+%>
+```
+
+Nothing else changes: `asppy 127.0.0.1 8080 www` serves both languages from the
+same docroot, with the same `Request` / `Response` / `Session` / `Application` /
+`Server` objects.
+
+---
+
+## Selecting the language
+
+| Where | How | Notes |
+|---|---|---|
+| Whole page | `<%@ LANGUAGE="JScript" %>` | `JavaScript` and `JS` are accepted aliases. Without a directive the page is VBScript, as on IIS. |
+| One block | `<script runat="server" language="JScript"> … </script>` | `LANGUAGE` is required on a server-side block, like IIS. Runs after all inline `<% %>` code; its functions are hoisted first. |
+| External block | `<script runat="server" language="JScript" src="inc/lib.js">` | Path is relative to the page, or to the docroot when it starts with `/`. |
+| Included file | `<!--#include file="x.inc" -->` | `#include` is textual, so a fragment without its own directive compiles in the **includer's** language. |
+
+Inline `<%= expr %>` expressions use the page language too. `<%@ LCID %>` and
+`<%@ CODEPAGE %>` apply to JScript pages exactly as they do to VBScript ones.
+
+A page that mixes languages is split into one compilation unit per language, run
+in source order:
+
+```asp
+<%@ LANGUAGE="VBScript" %>
+<% Response.Write "vb first|" %>
+<script runat="server" language="JScript">
+function JsTwice(x) { return x * 2; }
+</script>
+<% Response.Write "vb can call js: " & JsTwice(21) %>
+```
+
+Both engines share one global scope, so a JScript block can call a VBScript
+`Function` and vice versa; values are converted on the way through
+(`Null` ↔ `null`, `Empty` ↔ `undefined`, arrays ↔ arrays, `Request`/`Response`
+objects are the same objects).
+
+## What the engine implements
+
+The target is **ECMAScript 3 plus the ES5 and Microsoft extensions that Windows-era
+ASP pages actually use** - the same surface IIS's JScript 5.8 exposes.
+
+**Language core:** var/function declarations with hoisting, function and `new`
+expressions, closures, `this`, prototypes and the `prototype`/`constructor`
+pair, `arguments`, `try`/`catch`/`finally`, `throw`, `switch`, labelled
+statements and `break`/`continue` labels, `for`, `for…in`, `for each…in`,
+`while`, `do…while`, `with`, comma and conditional operators, full operator
+precedence and coercion rules (`==` vs `===`, `+` vs `-`, `-0`, `NaN`,
+`Infinity`), `typeof`, `instanceof`, `delete`, `void`, getters-free plain
+objects, and correct `this` binding for method calls.
+
+**Built-in objects:**
+
+| Object | Members |
+|---|---|
+| `Object` | `keys`, `hasOwnProperty`, `isPrototypeOf`, `propertyIsEnumerable`, `toString`, `toLocaleString`, `valueOf` |
+| `Function` | `call`, `apply`, `bind`, `toString` |
+| `Array` | `isArray`, `concat`, `join`, `pop`, `push`, `reverse`, `shift`, `unshift`, `slice`, `splice`, `sort` (with comparator), `indexOf`, `lastIndexOf`, `every`, `some`, `forEach`, `map`, `filter`, `reduce`, `reduceRight`, `toString`, `toLocaleString` |
+| `String` | `charAt`, `charCodeAt`, `concat`, `indexOf`, `lastIndexOf`, `localeCompare`, `match`, `replace` (with `$1…$9`, `$&`, and a function replacer), `search`, `slice`, `split` (string or RegExp, limit), `substr`, `substring`, `toLowerCase`, `toUpperCase`, `toLocaleLowerCase`, `toLocaleUpperCase`, `trim`, `valueOf`, and the HTML wrappers (`anchor`, `big`, `blink`, `bold`, `fixed`, `fontcolor`, `fontsize`, `italics`, `link`, `small`, `strike`, `sub`, `sup`) |
+| `Number` | `toString` (with radix), `toFixed`, `toExponential`, `toPrecision`, `toLocaleString`, `valueOf` |
+| `Boolean` | `toString`, `valueOf` |
+| `Math` | `abs`, `acos`, `asin`, `atan`, `atan2`, `ceil`, `cos`, `exp`, `floor`, `log`, `max`, `min`, `pow`, `random`, `round`, `sin`, `sqrt`, `tan` and the constants |
+| `RegExp` | `exec`, `test`, `compile`, `toString`, `lastIndex`, and the ES3 flag semantics (`g`, `i`, `m`) |
+| `Date` | all `get`/`set` pairs in local and UTC form, `getTime`, `getTimezoneOffset`, `parse`, `UTC`, `toString`, `toUTCString`, `toGMTString`, `toDateString`, `toTimeString`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, `toISOString`, `toJSON`, `valueOf` |
+| `Error` family | `Error`, `EvalError`, `RangeError`, `ReferenceError`, `SyntaxError`, `TypeError`, `URIError` with `name`, `message`, `toString` |
+| Globals | `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `eval`, `encodeURI`, `encodeURIComponent`, `decodeURI`, `decodeURIComponent`, `escape`, `unescape`, `NaN`, `Infinity`, `undefined` |
+| `JSON` | `parse` (reviver), `stringify` (replacer, indent, `toJSON`) |
+| Microsoft-specific | `Enumerator` (COM-style `atEnd`/`item`/`moveFirst`/`moveNext`), `VBArray` (`dimensions`, `lbound`, `ubound`, `getItem`, `toArray`), `ActiveXObject`/`GetObject` → `Server.CreateObject`, `ScriptEngine`, `ScriptEngineMajorVersion`, `ScriptEngineMinorVersion`, `ScriptEngineBuildVersion` |
+
+## Classic ASP behaviour that matters
+
+* **Collections enumerate keys.** `new Enumerator(Request.Form)` yields field
+  names, not values, because For Each over a COM collection walks keys.
+* **`obj("name") = value` works.** `Session("k") = 1`, `Application("k") = 1`
+  and `Response.Cookies("k") = "v"` assign through the default member, as in IIS.
+* **`Response.LCID` / `Response.CodePage`** are honoured for JScript pages, and
+  `<%@ LCID %>` / `<%@ CODEPAGE %>` are applied before the page runs.
+* **Errors look like IIS.** A JScript failure renders the IIS error page with the
+  engine that failed, the COM error number and the **line of the .asp file**, not
+  of generated code:
+
+  ```text
+  Microsoft JScript runtime error '800a1391'
+  'missingName' is undefined
+  /page.asp, line 2
+  var x = missingName + 1;
+  ---------^
+  ```
+
+  Syntax errors report `Microsoft JScript compilation error` with the same line
+  mapping. Compile errors in a `src=` block name the missing file.
+
+## Known differences
+
+| Area | Behaviour here | IIS |
+|---|---|---|
+| Language level | ES3 + the ES5/MS pieces above; no `let`/`const`, arrow functions, classes, modules, generators, or strict mode | JScript 5.8 is also pre-ES5, so this matches |
+| Empty values | An unset `Application("k")` / `Session("k")` is `undefined`, so `Application("k") + 1` is `NaN` | Same trap; initialise counters first |
+| `VBArray` over a multi-valued field | `Request.Form("f")` is a string (values joined with `", "`), so `new VBArray(...)` sees one element | Returns the SAFEARRAY of values |
+| `Document`/`Window` objects | Not provided (they are browser, not server, objects) | Same |
+| `$`-scoped JScript extensions (E4X, `Array.observe`, …) | Not implemented | JScript 5.8 has E4X; ASP pages rarely use it |
+
+If a page depends on one of these, open an issue with the smallest page that
+reproduces it - the engine is small enough that gaps are usually cheap to close.
+
+## Tests
+
+Everything below runs offline, with no IIS and no COM:
+
+```bash
+python -m unittest discover -s tests -t .      # engine + page + regression suites
+asppy-check www_jscript                        # render every JScript demo page
+asppy-check www_test                           # the upstream VBScript demo site
+```
+
+A couple of `www_test` pages exercise the optional extras (MSXML/`lxml`,
+`fpdf2`). On a bare `pip install -e .` those pages are skipped with a message
+instead of failing; `pip install -e ".[all]"` renders the full site and the
+suite then reports 73 tests OK with nothing skipped.
+
+| Layer | File | What it pins down |
+|---|---|---|
+| Engine | `tests/test_jscript_engine.py` | ~60 cases over operators, statements, functions, objects, arrays, strings, RegExp, numbers, Date, JSON, globals, `Enumerator`, `VBArray` |
+| Pages | `tests/test_jscript_pages.py` | 18 pages under `www_jscript/` compared byte-for-byte against `tests/expected/*.txt`, plus error-page and mixed-language checks |
+| VBScript regression | `tests/test_vbscript_regression.py` | the 40-page `www_test` site still renders 40/40 |
+
+Pages are the primary test: `www_jscript/01_basics.asp` … `18_collections.asp`
+each cover one area, and their expected output is checked in. To add one, write
+the page, render it, eyeball the output against ECMAScript semantics, save it as
+`tests/expected/<page>.txt` and the golden test picks it up automatically.
+
+## How it is built
+
+`ASPPY/jsscript/` is a self-contained engine - no third-party dependencies:
+
+| File | Role |
+|---|---|
+| `lexer.py`, `parser.py`, `ast.py` | JScript tokenizer, recursive-descent parser and node types |
+| `values.py` | value model: primitives, `JSObject`, `JSArray`, `JSFunction`, `JSRegExp`, property descriptors, coercion helpers |
+| `interp.py` | tree-walking evaluator: environments, closures, `this`, prototypes, exceptions, statement handlers |
+| `runtime.py` | per-request runtime: global object, prototypes, `Enumerator`, `VBArray`, error factories |
+| `builtins.py`, `builtins_date.py`, `builtins_json.py` | the standard library |
+| `asp_bridge.py` | value conversion both ways, `HostObject` (ASP objects seen from JScript), IIS-style error objects |
+| `asp_host.py` | one runtime per request, shared with the VBScript interpreter, unit execution and source-line mapping |
+
+On the ASP side, `ASPPY/asp_page.py` compiles a page into per-language units
+(`split_units`, `build_jscript_unit`, `compile_jscript`), `ASPPY/runner_vm.py`
+dispatches each node to the right engine, and `ASPPY/asp_cache.py` keys the node
+cache by language so the same `.inc` can be used by VBScript and JScript pages.

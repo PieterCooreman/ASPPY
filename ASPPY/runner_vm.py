@@ -446,17 +446,29 @@ def _include_cycle_message(stack, node) -> str:
     return "Include cycle: %s (%s)" % (node.virtual, " -> ".join(chain))
 
 
+def js_host(interp):
+    """The per-request JScript host used for <script language=JScript> blocks."""
+    from .jsscript.asp_host import get_host
+    return get_host(interp.ctx, interp)
+
+
 def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBInterpreter):
     """Execute an ASP file using granular compilation (caching ASTs)."""
     
     # 1. Load nodes (cached)
-    def parse_fn(p):
+    def parse_fn(p, language=None):
         # We need to determine the virtual path of `p` relative to docroot
         rel = os.path.relpath(p, docroot).replace('\\', '/')
         vp = '/' + rel.lstrip('/')
-        return parse_asp_file_to_nodes(p, docroot, vp)
+        return parse_asp_file_to_nodes(p, docroot, vp, page_language=language)
 
-    nodes = get_cached_asp_nodes(phys_path, parse_fn)
+    def nodes_for(p, language=None):
+        """Parsed nodes for a file, compiled in `language` when it is an include."""
+        return get_cached_asp_nodes(
+            p, lambda path: parse_fn(path, language),
+            cache_key=p if language is None else (p, language))
+
+    nodes = nodes_for(phys_path)
     if nodes is None:
         raise IncludeError(f"File not found: {phys_path}")
     
@@ -486,7 +498,7 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                     e = IncludeError(_include_cycle_message(stack, n))
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
                     raise e
-                inc_nodes = get_cached_asp_nodes(n.path, parse_fn)
+                inc_nodes = nodes_for(n.path, getattr(n, 'language', None))
                 if inc_nodes is None:
                     e = IncludeError(f"Include file not found: {n.virtual}")
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
@@ -496,6 +508,18 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                 hoisted.add(n.path)
                 collect(inc_nodes, n.virtual, stack + (n.path,))
             elif isinstance(n, ScriptNode):
+                if getattr(n, 'language', 'vbscript') == 'jscript':
+                    # JScript blocks are their own compilation units; hoisting
+                    # means pre-defining their functions on the shared JS
+                    # runtime so that code earlier in the page can call them.
+                    try:
+                        js_host(interp).prehoist(n.code, cur_virt_path, int(n.start_line),
+                                                 line_map=getattr(n, 'line_map', None))
+                    except Exception as e:
+                        _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                        raise
+                    continue
+
                 # Ensure program is parsed (cached on node after first request)
                 if n.program is None:
                     try:
@@ -576,7 +600,7 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                         "Include nesting deeper than %d levels" % _MAX_INCLUDE_DEPTH)
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
                     raise e
-                inc_nodes = get_cached_asp_nodes(n.path, parse_fn)
+                inc_nodes = nodes_for(n.path, getattr(n, 'language', None))
                 if inc_nodes is None:
                     e = IncludeError(f"Include file not found: {n.virtual}")
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
@@ -593,6 +617,16 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                 except Exception:
                     pass
             elif isinstance(n, ScriptNode):
+                if getattr(n, 'language', 'vbscript') == 'jscript':
+                    try:
+                        js_host(interp).run_unit(n.code, cur_virt_path,
+                                                 int(n.start_line), n.program,
+                                                 line_map=getattr(n, 'line_map', None))
+                    except Exception as e:
+                        _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                        raise
+                    continue
+
                 interp._current_vbs_src = n.code
                 interp._current_asp_path = cur_virt_path
                 interp._current_asp_line = int(n.start_line)
@@ -620,6 +654,16 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                             _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
                             raise
             elif isinstance(n, ExprNode):
+                if getattr(n, 'language', 'vbscript') == 'jscript':
+                    try:
+                        val = js_host(interp).eval_expression(n.expr, cur_virt_path,
+                                                             int(n.start_line))
+                        interp.ctx.Response.Write(val)
+                    except Exception as e:
+                        _attach_location(e, interp, n.start_line, n.start_col, n.expr, cur_virt_path)
+                        raise
+                    continue
+
                 interp._current_vbs_src = n.expr
                 interp._current_asp_path = cur_virt_path
                 interp._current_asp_line = int(n.start_line)
