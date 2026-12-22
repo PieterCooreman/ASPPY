@@ -64,7 +64,7 @@ from ..ast_nodes import (
     EndIfStmt,
     ExecuteStmt,
 )
-from ..vb_runtime import vbs_cstr, VBScriptCOMError, VBLong as _VBLong, vbs_hex_oct_value, VBSingle as _VBSingle
+from ..vb_runtime import clear_last_field, take_last_field, vbs_cstr, VBScriptCOMError, VBLong as _VBLong, vbs_hex_oct_value, VBSingle as _VBSingle
 from .. import vb_datetime
 import datetime as _dt
 import weakref as _weakref
@@ -592,7 +592,7 @@ class VBInterpreter:
         self.env['RANDOMIZE'] = self._vbs_randomize
 
         # Built-ins that need interpreter context.
-        self.env['CREATEOBJECT'] = lambda progid: self.ctx.Server.CreateObject(progid)
+        self.env['CREATEOBJECT'] = lambda progid: self.ctx.Server._create_object(progid)
         self.env['EVAL'] = self._eval_from_string
 
     @staticmethod
@@ -993,9 +993,9 @@ class VBInterpreter:
                 r = self.eval_expr(expr.right)
                 # VBScript's Is operator only works with object references.
                 # Non-object values (Empty, Null, scalars) raise Type Mismatch.
-                if l is VBEmpty or l is VBNull or isinstance(l, (int, float, str, bool)):
+                if _is_not_a_reference(l):
                     raise_runtime('TYPE_MISMATCH')
-                if r is VBEmpty or r is VBNull or isinstance(r, (int, float, str, bool)):
+                if _is_not_a_reference(r):
                     raise_runtime('TYPE_MISMATCH')
                 return l is r
 
@@ -1530,9 +1530,9 @@ class VBInterpreter:
             r = self.eval_expr(expr.right)
             # VBScript's Is operator only works with object references.
             # Non-object values (Empty, Null, scalars) raise Type Mismatch.
-            if l is VBEmpty or l is VBNull or isinstance(l, (int, float, str, bool)):
+            if _is_not_a_reference(l):
                 raise_runtime('TYPE_MISMATCH')
-            if r is VBEmpty or r is VBNull or isinstance(r, (int, float, str, bool)):
+            if _is_not_a_reference(r):
                 raise_runtime('TYPE_MISMATCH')
             return l is r
 
@@ -1676,6 +1676,27 @@ class VBInterpreter:
         if getattr(v.__class__, '__vbs_index_get__', None) is not None:
             raise_runtime('WRONG_NUM_ARGS')
         raise_runtime('OBJECT_NOT_SUPPORT')
+
+    def _eval_object_ref(self, expr):
+        """Evaluate `expr` where VBScript needs the OBJECT, not its value.
+
+        `rs("field")` evaluates to the field's value everywhere else, but
+        `rs("field").Value = x` and `Set f = rs("field")` act on the Field
+        object. The recordset remembers which field it handed out last, so
+        the expression is still evaluated exactly once, whatever its base is
+        (`rs("f")`, `Me.rs("f")`, `GetRs()("f")`).
+        """
+        is_index = isinstance(expr, (CallExpr, Index)) and len(expr.args) == 1
+        if is_index:
+            clear_last_field()
+        obj = self.eval_expr(expr)
+        if isinstance(obj, _ByRef):
+            obj = obj.get()
+        if is_index:
+            field = take_last_field(obj)
+            if field is not None:
+                return field
+        return obj
 
     def _record_err(self, e):
         """Populate the Err object from an exception (On Error Resume Next)."""
@@ -1977,9 +1998,7 @@ class VBInterpreter:
             if isinstance(tgt, Member):
                 # Arrays are value types: store a snapshot, not an alias.
                 val = _copy_on_let(val)
-                obj = self.eval_expr(tgt.obj)
-                if isinstance(obj, _ByRef):
-                    obj = obj.get()
+                obj = self._eval_object_ref(tgt.obj)
                 if isinstance(obj, VBClassInstance):
                     obj.vbs_set_member(self, tgt.name, val, is_set=False)
                     return
@@ -1991,6 +2010,10 @@ class VBInterpreter:
                 if _real_name is not None:
                     setattr(obj, _real_name, val)
                     return
+                # Empty/Null/Nothing accept Python attributes, so without this
+                # the assignment would vanish without an error.
+                if obj is None or isinstance(obj, _Sentinel):
+                    raise VBScriptCOMError(424, "Object required")
                 setattr(obj, tgt.name, val)
                 return
             if isinstance(tgt, Index):
@@ -2040,10 +2063,8 @@ class VBInterpreter:
         if isinstance(stmt, SetAssign):
             # For now, Set behaves like normal assignment but is required for
             # object references in VBScript.
-            val = self.eval_expr(stmt.expr)
+            val = self._eval_object_ref(stmt.expr)
             tgt = stmt.target
-            if isinstance(val, _ByRef):
-                val = val.get()
             # Set needs an object (or Nothing): Set v = 5, Set v = Empty or
             # Set v = Array() are Object required (424) on IIS. (A Python None
             # from a host method is tolerated as Nothing.)
@@ -3538,12 +3559,23 @@ def _is_vb_object(v):
         # Nothing IS an object reference (an empty one); With Nothing raises
         # 424 at member access, not at the binding.
         return True
+    if getattr(v.__class__, '__vbs_scalar__', None) is not None:
+        # IStringList: a str subclass here, a real COM object on IIS, so
+        # `Set v = Request.QueryString("x")` is legal.
+        return True
     if isinstance(v, (str, bytes, bytearray, bool, int, float, _Decimal,
                       _dt.datetime, _dt.date, _dt.time)):
         return False
     if isinstance(v, VBArray):
         return False
     return True
+
+
+def _is_not_a_reference(v):
+    """True when `v` cannot be an operand of Is (Empty, Null and scalars)."""
+    if v is VBEmpty or v is VBNull:
+        return True
+    return isinstance(v, (int, float, str, bool)) and not _is_vb_object(v)
 
 
 def _is_asp_builtin_object(v):

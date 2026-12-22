@@ -6,6 +6,8 @@ import urllib.parse
 import os
 import re
 
+from .vb_runtime import join_surrogates
+
 # Literal whitespace inside a Cookie header name/value (IIS discards it).
 _WS_RE = re.compile(r'\s+')
 
@@ -25,7 +27,16 @@ class NameValueCollection:
 
     def __init__(self, mapping=None, raw=""):
         # mapping: dict[str, list[str]]
-        self._m = mapping or {}
+        # Names are case-insensitive: ?b=1&B=4 is ONE entry on IIS, "1, 4",
+        # under the spelling that came first.
+        self._m = {}
+        spelling = {}
+        for k, vals in (mapping or {}).items():
+            first = spelling.setdefault(str(k).lower(), k)
+            if first in self._m:
+                self._m[first] = list(self._m[first]) + list(vals)
+            else:
+                self._m[first] = vals
         self._raw = raw or ""
         # case-insensitive key map
         self._kmap = {}
@@ -49,8 +60,24 @@ class NameValueCollection:
         lk = str(key).lower()
         return lk in self._kmap
 
+    def _name_of(self, key):
+        """The entry name for `key`: a name, or a 1-based position.
+
+        `Request.Form(i)` with a NUMBER is positional on IIS, which is how
+        form mailers walk every field. `Request.Form("1")` stays a name.
+        """
+        if isinstance(key, (int, float)) and not isinstance(key, bool):
+            i = int(round(key))
+            if i < 1 or i > len(self._m):
+                from .vb_runtime import VBScriptCOMError
+                raise VBScriptCOMError(
+                    -2147467259,
+                    "007~ASP 0105~Index out of range~An array index is out of range.")
+            return list(self._m)[i - 1]
+        return str(key)
+
     def Item(self, key):
-        k = str(key)
+        k = self._name_of(key)
         # Case-insensitive lookup
         lk = k.lower()
         if lk in self._kmap:
@@ -74,21 +101,12 @@ class NameValueCollection:
         
 
 class ServerVariablesCollection(NameValueCollection):
-    """Like NameValueCollection but a missing key yields IStringList([""])
-    (one empty value), matching IIS Classic ASP Request.ServerVariables."""
+    """Request.ServerVariables.
 
-    def Item(self, key):
-        k = str(key)
-        lk = k.lower()
-        if lk in self._kmap:
-            k = self._kmap[lk]
-        vals = self._m.get(k)
-        if not vals:
-            return IStringList([""])
-        return IStringList(vals)
-
-    def __vbs_index_get__(self, key):
-        return self.Item(key)
+    An unknown variable is an empty IStringList (Empty, Count = 0), like a
+    missing key in the other collections. Known variables without a value
+    (AUTH_USER on an anonymous request) hold one empty string. Both measured
+    on IIS 10."""
 
 class IStringList(str):
     """Emulates the Classic ASP IStringList returned by Request.QueryString,
@@ -471,16 +489,9 @@ def _iis_url_encode(s) -> str:
     stricter than Python's quote_plus, which leaves '-', '.', '_' and '~'
     alone.
     """
-    out = []
-    for ch in str(s):
-        if ch.isascii() and ch.isalnum():
-            out.append(ch)
-        elif ch == ' ':
-            out.append('+')
-        else:
-            for b in ch.encode('utf-8', errors='replace'):
-                out.append('%%%02X' % b)
-    return ''.join(out)
+    out = urllib.parse.quote_plus(join_surrogates(str(s)), safe='', errors='replace')
+    # The four characters quote_plus never escapes.
+    return out.replace('-', '%2D').replace('.', '%2E').replace('_', '%5F').replace('~', '%7E')
 
 
 def _unquote_plus(s: str) -> str:
@@ -868,6 +879,15 @@ def _build_server_vars(req: Request) -> dict:
         'CONTENT_TYPE': [h.get('content-type', '')],
         'CONTENT_LENGTH': [h.get('content-length', '')],
     }
+    # Always present on IIS, empty on an anonymous plain request.
+    for k in ('AUTH_PASSWORD', 'AUTH_TYPE', 'AUTH_USER', 'LOGON_USER',
+              'REMOTE_USER', 'UNMAPPED_REMOTE_USER',
+              'CERT_COOKIE', 'CERT_FLAGS', 'CERT_ISSUER', 'CERT_KEYSIZE',
+              'CERT_SECRETKEYSIZE', 'CERT_SERIALNUMBER', 'CERT_SERVER_ISSUER',
+              'CERT_SERVER_SUBJECT', 'CERT_SUBJECT', 'HTTPS_KEYSIZE',
+              'HTTPS_SECRETKEYSIZE', 'HTTPS_SERVER_ISSUER',
+              'HTTPS_SERVER_SUBJECT'):
+        vars[k] = ['']
 
     for k, v in http_headers.items():
         if k not in vars:
