@@ -1426,6 +1426,15 @@ class ADORecordset:
         f = self.Fields.Item(key)
         return f.Value
 
+    def __js_index_get__(self, key) -> Any:
+        """JScript's view: ``rs("f")`` is the Field object, as on IIS.
+
+        VBScript resolves the Field's default member for you; JScript does not,
+        so a page there writes ``rs("f").Value`` and it has to work - a Null
+        column then reads as ``null`` instead of throwing.
+        """
+        return self.Fields.Item(key)
+
     def __vbs_index_set__(self, key, value):
         """rs("field") = value  — sets the field on the current row."""
         if self._is_addnew:

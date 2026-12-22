@@ -275,6 +275,9 @@ def parse_asp_file_to_nodes(path: str, docroot: str, current_virtual: str,
 
     merged_nodes = []
     current_block = []
+    # Option Explicit placement is a page-wide rule on IIS, but a granular page
+    # is compiled one block at a time - carry the state across the blocks.
+    oe_state = {"code": False, "explicit": False}
 
     # A block of nodes is compiled into one script unit per language: the
     # page's own language covers the inline <% %> code plus the literal HTML
@@ -292,6 +295,10 @@ def parse_asp_file_to_nodes(path: str, docroot: str, current_virtual: str,
                 code, line_map = build_jscript_unit(unit_nodes)
                 program = compile_jscript(code, current_virtual, line_map)
             else:
+                oe_state["code"], oe_state["explicit"] = \
+                    validate_option_explicit_placement(
+                        unit_nodes, saw_code=oe_state["code"],
+                        saw_option_explicit=oe_state["explicit"])
                 code = build_vbscript_from_nodes(unit_nodes)
                 program = Parser(code).parse_program()
             merged_nodes.append(ScriptNode(code, start_line, start_col,
@@ -327,21 +334,29 @@ def parse_asp_file_to_nodes(path: str, docroot: str, current_virtual: str,
         flush_block_granular()
         return merged_nodes
 
-    except (ParseError, VBScriptRuntimeError, Exception):
+    except (ParseError, VBScriptRuntimeError, Exception) as gran_err:
         # Fallback: The file is not granular-compatible (e.g. split blocks across includes).
         # We must expand includes fully and compile monolithically.
         # Use Cached Monolithic Compilation to solve performance issues for QS.
+        # An Option Explicit placement error is already the IIS answer for this
+        # page, so there is nothing a monolithic re-compile could improve.
+        if getattr(gran_err, '_asp_no_fallback', False):
+            raise
 
         def monolithic_parser(p):
             # Expands includes recursively and tracks dependencies
             exp_text, deps = expand_includes_with_deps(text, current_phys=p, docroot=docroot, current_virtual=current_virtual)
             exp_nodes = parse_asp_page(exp_text)
             units = []
+            mono_code = mono_explicit = False
             for unit_lang, unit_nodes, is_server in split_units(exp_nodes):
                 if unit_lang == 'jscript':
                     code = build_jscript_from_nodes(unit_nodes)
                     program = compile_jscript(code, current_virtual)
                 else:
+                    mono_code, mono_explicit = validate_option_explicit_placement(
+                        unit_nodes, saw_code=mono_code,
+                        saw_option_explicit=mono_explicit)
                     code = build_vbscript_from_nodes(unit_nodes)
                     program = Parser(code).parse_program()
                 units.append(ScriptNode(code, 1, 1, program=program,
@@ -806,6 +821,71 @@ def _load_script_src(node: ScriptNode, page_path: str, docroot: str, current_vir
     node.src_path = phys
 
 
+def _misplaced_option_explicit(node, stmt=None):
+    err = VBScriptRuntimeError("Statement expected")
+    # The granular page compiler must not retry this monolithically: the answer
+    # is already the one IIS gives.
+    setattr(err, '_asp_no_fallback', True)
+    return _locate_option_explicit(err, node, stmt)
+
+
+def _locate_option_explicit(err, node, stmt=None):
+    """Point ``err`` at the offending ``Option Explicit`` line."""
+    try:
+        line = int(getattr(node, 'start_line', 1) or 1)
+        col = int(getattr(node, 'start_col', 1) or 1)
+    except Exception:
+        line, col = 1, 1
+    pos = getattr(stmt, '_pos', None)
+    code = getattr(node, 'code', '') or ''
+    if isinstance(pos, int) and 0 <= pos <= len(code):
+        line += code.count('\n', 0, pos)
+        col = pos - (code.rfind('\n', 0, pos) + 1) + 1
+    setattr(err, 'asp_start_line', line)
+    setattr(err, 'asp_start_col', col)
+    if not getattr(err, 'asp_source_block', None):
+        setattr(err, 'asp_source_block', code)
+    return err
+
+
+def validate_option_explicit_placement(nodes, *, saw_code=False,
+                                       saw_option_explicit=False):
+    """IIS rejects ``Option Explicit`` unless it is the first statement.
+
+    A page is compiled block by block (``flush_block_granular``), but on IIS
+    the rule is page-wide: `Option Explicit` in the second <% %> block, after
+    a `<%= %>`, or after any earlier statement is a compilation error
+    ("Statement expected"). ``saw_code``/``saw_option_explicit`` carry the
+    state from the units compiled before this one.
+
+    Returns the updated ``(saw_code, saw_option_explicit)`` pair.
+    """
+    for n in nodes:
+        if isinstance(n, ExprNode) and n.expr:
+            saw_code = True
+            continue
+        if not isinstance(n, ScriptNode) or not n.code:
+            continue
+        try:
+            prog_local = Parser(n.code).parse_program()
+        except Exception:
+            # Let the full compilation path raise the parse error.
+            prog_local = []
+        opt_idx = [i for i, s in enumerate(prog_local)
+                   if isinstance(s, OptionExplicitStmt)]
+        if opt_idx:
+            if saw_code or saw_option_explicit:
+                raise _misplaced_option_explicit(n, prog_local[opt_idx[0]])
+            if len(opt_idx) != 1 or opt_idx[0] != 0:
+                raise _misplaced_option_explicit(n, prog_local[opt_idx[0]])
+            saw_option_explicit = True
+            if len(prog_local) > 1:
+                saw_code = True
+        elif prog_local:
+            saw_code = True
+    return saw_code, saw_option_explicit
+
+
 def compile_asp_nodes(nodes) -> tuple[list[object], str]:
     """Compile an ASP unit to a VBScript AST program.
 
@@ -819,30 +899,7 @@ def compile_asp_nodes(nodes) -> tuple[list[object], str]:
 
     # Validate Option Explicit placement (IIS-like): it must appear before any
     # other VBScript statements or <%= %> blocks in the page/unit.
-    saw_any_exec = False
-    saw_option_explicit = False
-    for n in nodes:
-        if isinstance(n, ExprNode) and n.expr:
-            saw_any_exec = True
-            continue
-        if isinstance(n, ScriptNode) and n.code:
-            try:
-                prog_local = Parser(n.code).parse_program()
-            except Exception:
-                # Let the full compilation path raise the parse error.
-                prog_local = []
-            opt_idx = [i for i, s in enumerate(prog_local) if isinstance(s, OptionExplicitStmt)]
-            if opt_idx:
-                if saw_any_exec or saw_option_explicit:
-                    raise VBScriptRuntimeError("Statement expected")
-                if len(opt_idx) != 1 or opt_idx[0] != 0:
-                    raise VBScriptRuntimeError("Statement expected")
-                saw_option_explicit = True
-                if len(prog_local) > 1:
-                    saw_any_exec = True
-            else:
-                if len(prog_local) > 0:
-                    saw_any_exec = True
+    validate_option_explicit_placement(nodes)
 
     vbs_src = build_vbscript_from_nodes(nodes)
     try:
@@ -1083,3 +1140,4 @@ def _attach_location(exc: Exception, interpreter, start_line: int, start_col: in
         setattr(exc, 'asp_source_block', src_line)
     else:
         setattr(exc, 'asp_source_block', str(eff_src) if eff_src else '')
+

@@ -67,6 +67,20 @@ class NameValueCollection:
     def __vbs_index_get__(self, key):
         return self.Item(key)
 
+    def __js_index_get__(self, key):
+        """JScript's view of a collection item.
+
+        IIS gives JScript the same collection item VBScript sees - with
+        ``.Count`` and ``.Item(i)`` - except that a key which is not there is
+        an Empty variant, which JScript reports as ``undefined`` (so
+        ``String(Request.QueryString("missing"))`` is "undefined", not "").
+        """
+        from .vm.values import VBEmpty
+        item = self.Item(key)
+        if not getattr(item, "_values", None):
+            return VBEmpty
+        return item
+
     def __iter__(self):
         # For Each over collection yields keys
         return iter(self._m.keys())
@@ -455,6 +469,16 @@ class Request:
         v = self.Item(key)
         # Never return None/null from Request()
         return "" if v is None else v
+
+    def __js_index_get__(self, key):
+        """JScript: a key found in no collection is Empty (``undefined``)."""
+        from .vm.values import VBEmpty
+        v = self.Item(key)
+        if v is None:
+            return VBEmpty
+        if isinstance(v, IStringList) and not v._values:
+            return VBEmpty
+        return v
 
     @property
     def ClientCertificate(self):

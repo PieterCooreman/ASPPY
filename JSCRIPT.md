@@ -9,6 +9,11 @@ This fork adds a **complete JScript engine written in pure Python** and wires it
 into the existing ASP pipeline, so one page - and one application - can mix
 VBScript and JScript, share the ASP intrinsics, and call each other's functions.
 
+> **Status: experimental.** The engine passes its own suite and the VBScript
+> demo site, but it has not seen the range of real-world JScript sites that the
+> VBScript side has. Treat it as a preview: expect gaps, and please open an issue
+> with the smallest page that reproduces one.
+
 ```asp
 <%@ LANGUAGE="JScript" %>
 <%
@@ -114,9 +119,35 @@ objects, and correct `this` binding for method calls.
 |---|---|---|
 | Language level | ES3 + the ES5/MS pieces above; no `let`/`const`, arrow functions, classes, modules, generators, or strict mode | JScript 5.8 is also pre-ES5, so this matches |
 | Empty values | An unset `Application("k")` / `Session("k")` is `undefined`, so `Application("k") + 1` is `NaN` | Same trap; initialise counters first |
-| `VBArray` over a multi-valued field | `Request.Form("f")` is a string (values joined with `", "`), so `new VBArray(...)` sees one element | Returns the SAFEARRAY of values |
+| `VBArray` over a multi-valued field | `Request.Form("f")` is a String object whose `Count`/`Item` give the parts, so `new VBArray(...)` sees one element | Returns the SAFEARRAY of values |
 | `Document`/`Window` objects | Not provided (they are browser, not server, objects) | Same |
 | `$`-scoped JScript extensions (E4X, `Array.observe`, …) | Not implemented | JScript 5.8 has E4X; ASP pages rarely use it |
+
+### Collections and ADO from JScript
+
+The COM objects behave the way they do on IIS, which is not always the way they
+behave in VBScript:
+
+```javascript
+Request.QueryString("id")        // String object: typeof "object"
+Request.QueryString("id").Count  // 2 - one value per ?id=
+Request.QueryString("id").Item(1)// "7" (1-based), and ("id")(1) works too
+String(Request.QueryString("id"))// "7, 8" - values joined with ", "
+String(Request.QueryString("x")) // "undefined": a missing key is Empty
+Request.QueryString("id") + "!"  // "7, 8!" - the item converts to its text
+
+var rs = conn.Execute("SELECT name, qty, note FROM t");
+rs("name").Value        // "alpha"  - rs("f") is the ADO Field, as on IIS
+rs("name") + ""         // "alpha"  - the field's default member is Value
+rs("qty") + 1           // 4        - arithmetic uses that member
+rs("note").Value        // null     - a NULL column reads as null
+rs("note") == null      // false    - the Field object is not null ...
+rs("note").Value == null// true     -  ... its Value is
+```
+
+VBScript is untouched by all of this: `rs("name")`, `Request.QueryString("id")`
+and `IsNull(rs("note"))` keep their usual meanings.
+
 
 If a page depends on one of these, open an issue with the smallest page that
 reproduces it - the engine is small enough that gaps are usually cheap to close.

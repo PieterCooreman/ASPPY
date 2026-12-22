@@ -22,7 +22,7 @@ from ..vm.values import VBArray, VBEmpty, VBNothing, VBNull
 from .runtime import Runtime
 from .values import (
     DONT_ENUM, JSError, JSParseError, JSArray, JSFunction, JSObject,
-    NativeFunction, NULL, UNDEFINED, js_to_string, to_object,
+    JSStringObject, NativeFunction, NULL, UNDEFINED, js_to_string, to_object,
 )
 
 #: Programmatic identifiers that must never leak into the JScript global scope.
@@ -148,6 +148,12 @@ class HostObject(JSObject):
     def get(self, key, rt=None):
         if key in self.props:
             return self.props[key]
+        lower = key.lower()
+        # A COM object with a default member (an ADO Field's Value, a request
+        # collection's raw text) converts to that member when JScript needs a
+        # primitive: `rs("qty") + 1` is 4, `String(rs("n"))` is the value.
+        if lower in ("valueof", "tostring") and self._default_member():
+            return self._default_method(lower)
         real = self._resolve(key)
         if real is None:
             return UNDEFINED
@@ -155,9 +161,49 @@ class HostObject(JSObject):
             value = getattr(self.target, real)
         except Exception:
             return UNDEFINED
+        # VBEmpty/VBNull/VBNothing are sentinels that happen to be callable;
+        # they must reach JScript as undefined/null, not as native functions.
+        if value is VBNull or value is VBNothing:
+            return NULL
+        if value is VBEmpty:
+            return UNDEFINED
         if callable(value):
             return self._method(real, value)
         return to_js(value, self.rt)
+
+    def _default_member(self):
+        """The COM default member name of the wrapped object, if any."""
+        return getattr(type(self.target), "__vbs_default__", None)
+
+    def _default_js_value(self):
+        """The target's default member, converted for JScript."""
+        try:
+            value = getattr(self.target, self._default_member())
+        except Exception:
+            return UNDEFINED
+        if value is VBNull or value is VBNothing:
+            return NULL
+        if value is VBEmpty:
+            return UNDEFINED
+        js = to_js(value, self.rt)
+        return js
+
+    def _default_method(self, name):
+        wrapper = self._methods.get(name)
+        if wrapper is not None:
+            return wrapper
+        rt = self.rt
+
+        def value_of(this, args):
+            value = self._default_js_value()
+            return "" if value is UNDEFINED else value
+
+        def to_string(this, args):
+            return js_to_string(self._default_js_value())
+
+        wrapper = NativeFunction(value_of if name == "valueof" else to_string, rt, name)
+        self._methods[name] = wrapper
+        return wrapper
 
     def _method(self, name, func):
         wrapper = self._methods.get(name)
@@ -211,11 +257,19 @@ class HostObject(JSObject):
         return self.has_own(key) or super().has_property(key)
 
     def js_host_call(self, this_value, args, rt):
-        """The host object itself is callable (collections: ``Request("x")``)."""
+        """The host object itself is callable (collections: ``Request("x")``).
+
+        ``__js_index_get__`` wins when the object defines it: on IIS a JScript
+        page sees ``rs("f")`` as the ADO Field (so ``.Value`` works) and a
+        missing request key as Empty (``undefined``), while VBScript keeps
+        seeing the default member.
+        """
         target = self.target
-        index_get = getattr(target, "__vbs_index_get__", None)
         rt_ = self.rt
-        if index_get is not None:
+        for attr in ("__js_index_get__", "__vbs_index_get__"):
+            index_get = getattr(target, attr, None)
+            if index_get is None:
+                continue
             py_args = [to_py(a, rt_) for a in args]
             if not py_args:
                 return to_js(target, rt_)
@@ -302,6 +356,62 @@ class HostObject(JSObject):
         return "<HostObject %s>" % type(self.target).__name__
 
 
+def _is_string_list(value):
+    """True for ASPPY's IStringList (a str that also knows its parts)."""
+    return isinstance(value, str) and hasattr(value, "_values")
+
+
+class _StringListItem(JSStringObject):
+    """An ``IStringList`` seen from JScript (see ``string_list_object``)."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, value, rt):
+        super().__init__(str(value), rt)
+        self._values = list(getattr(value, "_values", None) or [])
+
+    def js_host_call(self, this_value, args, rt):
+        # `Request.QueryString("a")(1)` - calling the item indexes it, the way
+        # the default member does from VBScript.
+        if not args:
+            return str(self)
+        try:
+            index = int(to_py(args[0], rt))
+        except Exception:
+            return UNDEFINED
+        if 1 <= index <= len(self._values):
+            return self._values[index - 1]
+        return UNDEFINED
+
+
+def string_list_object(value, rt):
+    """JScript view of an ``IStringList``.
+
+    IIS hands JScript the COM collection item, not a bare BSTR: it still
+    compares and renders as the joined string, but ``.Count`` and the 1-based
+    ``.Item(i)`` are there too. Modelled as a String object so ``typeof`` is
+    "object" like IIS, while ``String(x)``, ``x == "a, b"`` and ``x + ""`` all
+    keep working.
+    """
+    obj = _StringListItem(value, rt)
+    values = obj._values
+    obj.props["Count"] = len(values)
+
+    def item(this, args):
+        if not args:
+            return str(value)
+        try:
+            index = int(args[0])
+        except Exception:
+            return UNDEFINED
+        if 1 <= index <= len(values):
+            return values[index - 1]
+        return UNDEFINED
+
+    obj.props["Item"] = NativeFunction(item, rt, "Item")
+    return obj
+
+
 def to_js(value, rt, _seen=None):
     """Convert a Python/ASP value into a JScript value."""
     if value is None or value is VBNull:
@@ -318,6 +428,8 @@ def to_js(value, rt, _seen=None):
         return int(value)
     if isinstance(value, float):
         return float(value)
+    if _is_string_list(value):
+        return string_list_object(value, rt)
     if isinstance(value, str):
         # ASPPY's collections hand back str subclasses (IStringList) that also
         # behave as iterables; the engine needs plain str semantics.
@@ -385,6 +497,10 @@ def to_py(value, rt=None, display=False):
         return arr
     if isinstance(value, HostObject):
         return value.target
+    if isinstance(value, JSStringObject):
+        # `Server.MapPath(Request.QueryString("p"))`: the item is a String
+        # object, and the ASP object model wants the plain string.
+        return value.value
     if isinstance(value, (JSFunction, NativeFunction)):
         return value
     if isinstance(value, JSObject):

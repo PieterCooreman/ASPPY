@@ -96,6 +96,14 @@ class TestLiteralsAndOperators(JsTestCase):
         ("\"\" && \"x\"", ""),
         ("null == undefined", True),
         ("null === undefined", False),
+        # null/undefined equal only each other (ES3 11.9.3) - the type-group
+        # shortcut must not swallow this pair.
+        ("null == null", True),
+        ("undefined == undefined", True),
+        ("null == 0", False),
+        ("null == \"\"", False),
+        ("undefined == 0", False),
+        ("(function(){ var n = null; return n == null; })()", True),
         ("NaN == NaN", False),
         ("0 == \"\"", True),
         ("0 === \"\"", False),

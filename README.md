@@ -211,6 +211,11 @@ Classic ASP is not only VBScript. `<%@ LANGUAGE="JScript" %>` pages run here too
 the same docroot, with the same ASP objects, and can even share a page with
 VBScript blocks - each language calls the other's functions.
 
+> **Experimental.** The JScript engine is newer than the VBScript one and has
+> seen far fewer real sites. It is covered by its own suite (engine cases, golden
+> pages, and the VBScript demo site as a regression guard), but expect gaps -
+> reports with a small repro page are welcome.
+
 ```asp
 <%@ LANGUAGE="JScript" %>
 <%
@@ -224,7 +229,9 @@ The engine implements ECMAScript 3 plus the ES5 and Microsoft pieces IIS exposes
 `<%@ LCID %>` / `<%@ CODEPAGE %>`, inherits the includer's language through
 `#include`, supports `<script runat="server" language="JScript" src="...">`, and
 reports failures as IIS-style `Microsoft JScript runtime error` pages with the
-**line of the .asp file** and a caret on the offending token.
+**line of the .asp file** and a caret on the offending token. COM objects keep
+their IIS shape: `rs("f").Value`, `Request.QueryString("k").Count`/`.Item(i)` and
+a missing request key as `undefined` all behave as they do on IIS.
 
 Full details, supported built-ins, deviations and the test layout: **[JSCRIPT.md](JSCRIPT.md)**.
 

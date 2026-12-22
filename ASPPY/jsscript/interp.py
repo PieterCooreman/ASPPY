@@ -809,10 +809,14 @@ class Interpreter:
         return a is b
 
     def abstract_equals(self, a, b):
+        # null/undefined only ever equal each other (ES3 11.9.3, 1-2). This has
+        # to be decided before the type-group shortcut, which deliberately
+        # groups neither of them.
+        if a is NULL or a is UNDEFINED or b is NULL or b is UNDEFINED:
+            return ((a is NULL or a is UNDEFINED)
+                    and (b is NULL or b is UNDEFINED))
         if self._same_type_group(a, b):
             return self.strict_equals(a, b)
-        if (a is NULL and b is UNDEFINED) or (a is UNDEFINED and b is NULL):
-            return True
         if isinstance(a, (int, float)) and isinstance(b, str):
             return self.abstract_equals(a, to_number(b))
         if isinstance(a, str) and isinstance(b, (int, float)):
