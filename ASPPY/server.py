@@ -193,6 +193,52 @@ def _try_default_document(docroot: str, url_path: str):
     return None
 
 
+def _split_entry_script(docroot: str, url_path: str):
+    """Split an MVC front-controller URL into its entry script and PATH_INFO.
+
+    Mirrors IIS behaviour for a single-entry application:
+      /index.asp/home/Article/index.html
+        -> script /index.asp, physical docroot/index.asp, PATH_INFO /home/...
+    Returns None when ``url_path`` does not start with a root-level ``.asp``
+    entry script.
+    """
+    if not url_path or not url_path.startswith("/"):
+        return None
+    root = os.path.abspath(docroot)
+    try:
+        entries = [
+            f for f in os.listdir(root)
+            if os.path.isfile(os.path.join(root, f)) and f.lower().endswith(".asp")
+        ]
+    except OSError:
+        return None
+
+    rest = url_path[1:]
+    for entry in entries:
+        e = entry.lower()
+        if rest.lower() == e:
+            return "/" + entry, os.path.join(root, entry), ""
+        if rest.lower().startswith(e + "/"):
+            info = rest[len(entry):]  # keep leading slash
+            return "/" + entry, os.path.join(root, entry), info
+    return None
+
+
+def _default_entry(docroot: str):
+    """Pick the MVC front controller entry: default.asp preferred, else index.asp.
+
+    Returns ``(entry_url, physical_path)`` or ``None`` when neither exists.
+    Used as a fallback for beautified URLs (``/home/Article/index.html``) that
+    carry a suffix and are not real static assets on disk.
+    """
+    root = os.path.abspath(docroot)
+    for name in ("default.asp", "index.asp"):
+        phys = os.path.join(root, name)
+        if os.path.isfile(phys):
+            return "/" + name, phys
+    return None
+
+
 def _try_front_controller(docroot: str, url_path: str):
     normalized = url_path or '/'
     if not normalized.startswith('/'):
@@ -444,6 +490,14 @@ class ASPRequestHandler(BaseHTTPRequestHandler):
         request_path = path
         request_query = parsed.query or ""
         docroot = cast(ASPHTTPServer, self.server).docroot
+
+        # MVC single-entry dispatch: /index.asp/... -> entry index.asp + PATH_INFO
+        entry = _split_entry_script(docroot, path)
+        script_phys = None
+        if entry is not None:
+            script_url, script_phys, path_info = entry
+            path = script_url
+            request_path = path_info
         
         # Redirect /foo to /foo/ only if it maps to a directory that has a
         # servable default document.  Empty directories (no default document)
@@ -535,18 +589,28 @@ class ASPRequestHandler(BaseHTTPRequestHandler):
                     return
                 return
             else:
-                # If the URL has a file extension, return 404 (static asset missing).
-                if os.path.splitext(path)[1]:
+                # MVC fallback: beautified URL with a suffix (``/home/X/index.html``)
+                # is not a real static asset; hand it to the front controller entry
+                # with the original path as PATH_INFO.
+                front = _default_entry(docroot)
+                if front is not None:
+                    path, fb_phys = front
+                    entry = (path, fb_phys, request_path)
+                    script_phys = fb_phys
+                # If the URL has a file extension and there is no front controller,
+                # return 404 (static asset missing).
+                elif os.path.splitext(path)[1]:
                     self.send_error(404, "Not Found")
                     return
                 # For extensionless URLs, fall through to ASP execution (no 404 override).
-                # If we remapped to an ASP page, fall through to ASP execution.
             # If we did not return a static file, we fall through to ASP execution.
 
         full_path = os.path.join(docroot, path.lstrip("/"))
         exec_path = path
 
-        if not os.path.isfile(full_path):
+        if entry is not None and script_phys is not None:
+            full_path = script_phys
+        elif not os.path.isfile(full_path):
             alt_full = _resolve_case_insensitive_path(docroot, path)
             if alt_full and os.path.isfile(alt_full):
                 full_path = alt_full

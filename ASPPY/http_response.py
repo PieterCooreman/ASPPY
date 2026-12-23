@@ -38,7 +38,11 @@ def _nul_terminate(s: str) -> str:
 
 
 class ResponseEndException(Exception):
-    pass
+    """Response.End()/Flush - the page stops here, without running finally."""
+
+    #: Tells the script engines to skip ``finally`` blocks (IIS does).
+    _asp_page_abort = True
+
 
 
 class RenderResult:
@@ -620,6 +624,14 @@ class ResponseCookiesCollection:
 
     def __vbs_index_get__(self, name):
         return self._resp._cookies_get_or_create(name)
+
+    def __vbs_index_set__(self, name, value):
+        # Response.Cookies(name) = "value" creates the cookie and stores its
+        # value, exactly like SetCookie - IIS allows the assignment form.
+        self._resp.SetCookie(name, vbs_cstr(value))
+
+    def __iter__(self):
+        return iter(list(self._resp._cookies.keys()))
 
 
 class ResponseCookie:

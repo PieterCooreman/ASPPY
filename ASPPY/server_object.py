@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import html
 import glob
+import io
 import os
 import re
 import shutil
@@ -47,12 +48,12 @@ def make_asp_error(request_path: str, exc: Exception) -> ASPError:
             except ValueError:
                 pass
         description = exc.description
-        # Distinguish compilation vs runtime if possible
-        # VBScriptCompilationError is a subclass of VBScriptError
-        if "Compilation" in exc.__class__.__name__:
-             category = "ASPPY compilation error"
-        else:
-             category = "ASPPY runtime error"
+        # The error page names the engine that failed: a JScript failure reads
+        # "Microsoft JScript runtime error", exactly as IIS shows it. The
+        # bridge already knows which phrase applies, so use it verbatim.
+        category = getattr(exc, 'asp_category', None) or (
+            "ASPPY compilation error" if "Compilation" in exc.__class__.__name__
+            else "ASPPY runtime error")
 
     elif isinstance(exc, (ParseError, LexerError)):
         # IIS: 800a03ea = VBScript compilation error (syntax)
@@ -95,6 +96,10 @@ def make_asp_error(request_path: str, exc: Exception) -> ASPError:
 
 
 class ServerTransferException(Exception):
+    #: Server.Transfer ends the page too; like Response.End it must not let a
+    #: JScript ``finally`` block write into the response (IIS behaviour).
+    _asp_page_abort = True
+
     def __init__(self, target: str):
         super().__init__(target)
         self.target = target
@@ -1545,6 +1550,25 @@ class VBScriptRegExp:
         return VBScriptRegExpMatches(out)
 
 
+def _strip_stream_bom(raw, charset):
+    """Decode ADODB.Stream text bytes, dropping a leading BOM.
+
+    ADODB.Stream in text mode sniffs the BOM and hides it, so ``ReadText`` of
+    a UTF-8 file returns text that starts with the first real character. Legacy
+    ASP depends on that: files are read whole and handed to ``new Function`` or
+    parsed with anchored regexes, and a stray ``\\ufeff`` defeats both.
+    """
+    cs = (charset or "utf-8").strip().lower().replace("_", "-")
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode(charset or "utf-8", errors="replace")
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        if cs in ("unicode", "utf-16", "utf16", "utf-16le", "utf-16be",
+                  "ucs-2", "unicodefffe", "utf-32"):
+            return raw.decode("utf-16", errors="replace")
+    text = raw.decode(charset or "utf-8", errors="replace")
+    return text[1:] if text[:1] == "\ufeff" else text
+
+
 class ADODBStream:
     """Sandboxed ADODB.Stream shim.
 
@@ -1888,9 +1912,9 @@ class ADODBStream:
             raw = f.read()
         cs = vbs_cstr(getattr(self, 'Charset', '') or 'utf-8')
         try:
-            self._buf_text = raw.decode(cs, errors='replace')
+            self._buf_text = _strip_stream_bom(raw, cs)
         except Exception:
-            self._buf_text = raw.decode('utf-8', errors='replace')
+            self._buf_text = _strip_stream_bom(raw, 'utf-8')
         self._pos = 0
 
     def SaveToFile(self, filename, option=adSaveCreateOverWrite):
@@ -1980,6 +2004,10 @@ class ADODBStream:
             else:
                 chunk = bytes(self._buf_bin[start:start + n])
                 self._pos = start + len(chunk)
+            if start == 0 and chunk[:3] == b"\xef\xbb\xbf":
+                # Same BOM hiding as LoadFromFile: reading from the start of a
+                # UTF-8 file must not hand back a leading "\ufeff".
+                chunk = chunk[3:]
             try:
                 return chunk.decode(cs, errors='strict')
             except Exception:
@@ -2837,7 +2865,7 @@ class Folder:
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
             raise VBScriptCOMError(76, "Path not found")
-        f = open(phys, 'w', encoding='latin-1', errors='replace', newline='')
+        f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)
 
     def Delete(self, force=False):
@@ -2950,6 +2978,27 @@ class FilesCollection:
             return sum(1 for e in os.scandir(self._path) if e.is_file())
         except Exception:
             return 0
+
+
+def _fso_open_text(phys: str, fmode: str, format: int = -2):
+    """Open a text file the way FSO would, honoring BOMs.
+
+    Reads sniff UTF-8 BOM / UTF-16 BOM first; a BOM-less file decodes as
+    UTF-8 (ASPPY renders UTF-8 throughout). Writes use UTF-8 without BOM.
+    The legacy ``format`` argument (TristateTrue/False/UseDefault) is a hint
+    only; real-world legacy ASP pages here are UTF-8.
+    """
+    if fmode == "r":
+        with open(phys, "rb") as fh:
+            data = fh.read()
+        if data[:3] == b"\xef\xbb\xbf":
+            text = data[3:].decode("utf-8", errors="replace")
+        elif data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = data.decode("utf-16", errors="replace")
+        else:
+            text = data.decode("utf-8", errors="replace")
+        return io.StringIO(text, newline="")
+    return open(phys, fmode, encoding="utf-8", errors="replace", newline="")
 
 
 class FileSystemObject:
@@ -3266,7 +3315,7 @@ class FileSystemObject:
         if parent and not os.path.isdir(parent):
             raise VBScriptCOMError(76, "Path not found")
 
-        f = open(phys, fmode, encoding='latin-1', errors='replace', newline='')
+        f = _fso_open_text(phys, fmode, format)
         return TextStream(f)
 
     def CreateTextFile(self, filename, overwrite=True, unicode=False):
@@ -3276,5 +3325,5 @@ class FileSystemObject:
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
             raise VBScriptCOMError(76, "Path not found")
-        f = open(phys, 'w', encoding='latin-1', errors='replace', newline='')
+        f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)

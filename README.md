@@ -21,7 +21,7 @@
 
 # Your Classic ASP. Running anywhere Python runs.
 
-ASPPY is a Classic ASP/VBScript runtime written in Python. It runs your existing `.asp` pages on Windows, Linux and macOS, without IIS. It implements the full Classic ASP object model (`Request`, `Response`, `Session`, `Application`, `Server`) and broad VBScript built-in coverage, so most legacy applications simply work.
+ASPPY is a Classic ASP runtime written in Python - VBScript **and** JScript. It runs your existing `.asp` pages on Windows, Linux and macOS, without IIS. It implements the full Classic ASP object model (`Request`, `Response`, `Session`, `Application`, `Server`) and broad VBScript built-in coverage, so most legacy applications simply work.
 
 ASPPY is not a framework on paper. It runs **production websites today** and serves real users every day. [See them below.](#built-with-asppy)
 
@@ -188,6 +188,7 @@ ASPPY is not a proof of concept. It runs **production websites** for SaaS, healt
 | Area | Coverage |
 |------|----------|
 | VBScript built-ins (strings, dates, math, arrays) | Near-complete |
+| **JScript / JScript pages** (`<%@ LANGUAGE="JScript" %>`, `<script runat="server">`) | **Complete engine: ES3 + ES5/MS extensions, JSON, `Enumerator`, `VBArray`, mixed pages** |
 | `Request` / `Response` / `Session` / `Application` / `Server` | Near-complete |
 | `Scripting.Dictionary` / `Scripting.FileSystemObject` | Supported |
 | `ADODB.Connection` / `Recordset` / `Command` / `Stream` | Partial |
@@ -201,6 +202,38 @@ ASPPY is not a proof of concept. It runs **production websites** for SaaS, healt
 ASPPY also ships helpers beyond Classic ASP: JSON encode and decode, ZIP, PDF generation, image processing and bcrypt password hashing, all available from VBScript through the global `ASPPY` object.
 
 **Platforms:** Windows · Linux · macOS
+
+---
+
+## JScript pages
+
+Classic ASP is not only VBScript. `<%@ LANGUAGE="JScript" %>` pages run here too, on
+the same docroot, with the same ASP objects, and can even share a page with
+VBScript blocks - each language calls the other's functions.
+
+> **Experimental.** The JScript engine is newer than the VBScript one and has
+> seen far fewer real sites. It is covered by its own suite (engine cases, golden
+> pages, and the VBScript demo site as a regression guard), but expect gaps -
+> reports with a small repro page are welcome.
+
+```asp
+<%@ LANGUAGE="JScript" %>
+<%
+var words = "the quick brown fox".split(" ");
+Response.Write(words.map(function (w) { return w.toUpperCase(); }).join(" "));
+%>
+```
+
+The engine implements ECMAScript 3 plus the ES5 and Microsoft pieces IIS exposes
+(`JSON`, `Enumerator`, `VBArray`, `ActiveXObject`, `ScriptEngine`), honours
+`<%@ LCID %>` / `<%@ CODEPAGE %>`, inherits the includer's language through
+`#include`, supports `<script runat="server" language="JScript" src="...">`, and
+reports failures as IIS-style `Microsoft JScript runtime error` pages with the
+**line of the .asp file** and a caret on the offending token. COM objects keep
+their IIS shape: `rs("f").Value`, `Request.QueryString("k").Count`/`.Item(i)` and
+a missing request key as `undefined` all behave as they do on IIS.
+
+Full details, supported built-ins, deviations and the test layout: **[JSCRIPT.md](JSCRIPT.md)**.
 
 ---
 

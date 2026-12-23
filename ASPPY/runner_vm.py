@@ -29,7 +29,7 @@ from . import adodb as _adodb
 from .adodb import close_all_connections
 from . import vb_builtins_stub as _vb_builtins_stub
 from .vb_builtins_instrrev import InStrRev as _InStrRev
-from .asp_page import parse_asp_page, exec_asp_nodes, parse_asp_file_to_nodes, compile_asp_nodes, ScriptNode, IncludeNode, ExprNode, HtmlNode, DirectiveNode, _attach_location
+from .asp_page import parse_asp_page, exec_asp_nodes, parse_asp_file_to_nodes, compile_asp_nodes, ScriptNode, IncludeNode, ExprNode, HtmlNode, DirectiveNode, _attach_location, page_language_of
 from .asp_cache import get_cached_asp_nodes
 from .ast_nodes import ClassDef, SubDef, FuncDef, OptionExplicitStmt
 from .vm.context import ExecutionContext
@@ -446,17 +446,29 @@ def _include_cycle_message(stack, node) -> str:
     return "Include cycle: %s (%s)" % (node.virtual, " -> ".join(chain))
 
 
+def js_host(interp):
+    """The per-request JScript host used for <script language=JScript> blocks."""
+    from .jsscript.asp_host import get_host
+    return get_host(interp.ctx, interp)
+
+
 def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBInterpreter):
     """Execute an ASP file using granular compilation (caching ASTs)."""
     
     # 1. Load nodes (cached)
-    def parse_fn(p):
+    def parse_fn(p, language=None):
         # We need to determine the virtual path of `p` relative to docroot
         rel = os.path.relpath(p, docroot).replace('\\', '/')
         vp = '/' + rel.lstrip('/')
-        return parse_asp_file_to_nodes(p, docroot, vp)
+        return parse_asp_file_to_nodes(p, docroot, vp, page_language=language)
 
-    nodes = get_cached_asp_nodes(phys_path, parse_fn)
+    def nodes_for(p, language=None):
+        """Parsed nodes for a file, compiled in `language` when it is an include."""
+        return get_cached_asp_nodes(
+            p, lambda path: parse_fn(path, language),
+            cache_key=p if language is None else (p, language))
+
+    nodes = nodes_for(phys_path)
     if nodes is None:
         raise IncludeError(f"File not found: {phys_path}")
     
@@ -486,7 +498,7 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                     e = IncludeError(_include_cycle_message(stack, n))
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
                     raise e
-                inc_nodes = get_cached_asp_nodes(n.path, parse_fn)
+                inc_nodes = nodes_for(n.path, getattr(n, 'language', None))
                 if inc_nodes is None:
                     e = IncludeError(f"Include file not found: {n.virtual}")
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
@@ -496,6 +508,18 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                 hoisted.add(n.path)
                 collect(inc_nodes, n.virtual, stack + (n.path,))
             elif isinstance(n, ScriptNode):
+                if getattr(n, 'language', 'vbscript') == 'jscript':
+                    # JScript blocks are their own compilation units; hoisting
+                    # means pre-defining their functions on the shared JS
+                    # runtime so that code earlier in the page can call them.
+                    try:
+                        js_host(interp).prehoist(n.code, cur_virt_path, int(n.start_line),
+                                                 line_map=getattr(n, 'line_map', None))
+                    except Exception as e:
+                        _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                        raise
+                    continue
+
                 # Ensure program is parsed (cached on node after first request)
                 if n.program is None:
                     try:
@@ -541,7 +565,14 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                 if has_opt_exp:
                     interp.option_explicit = True
 
-                if interp.option_explicit and cached_dims:
+                if cached_dims:
+                    # IIS declares page-level variables at COMPILE time: a
+                    # `Dim gv` (or `Dim a(2)`, which allocates) exists as Empty
+                    # before the block that assigns it runs, so the other
+                    # language sees a declared name, never "undefined".  Not
+                    # gated on Option Explicit for that reason; VBScript's
+                    # "Variable is undefined" only applies to names that were
+                    # never Dim'd at all.
                     interp._predeclare_dim_decls(interp.env, cached_dims)
 
                 # Register procs and tag with ASP source location
@@ -556,6 +587,85 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                             p.asp_src = n.code
 
     collect(nodes, virt_path)
+
+    def exec_script_node(n, cur_virt_path):
+        """Run one compiled ScriptNode (VBScript statements or a JS unit)."""
+        if getattr(n, 'language', 'vbscript') == 'jscript':
+            try:
+                js_host(interp).run_unit(n.code, cur_virt_path,
+                                         int(n.start_line), n.program,
+                                         line_map=getattr(n, 'line_map', None))
+            except Exception as e:
+                _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                raise
+            return
+
+        interp._current_vbs_src = n.code
+        interp._current_asp_path = cur_virt_path
+        interp._current_asp_line = int(n.start_line)
+        interp._current_asp_col = int(n.start_col)
+        # Ensure program is parsed (if missed in collect for some reason, though collect should have done it)
+        if n.program is None:
+            try:
+                n.program, _ = compile_asp_nodes([n])
+            except Exception as e:
+                _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                raise
+
+        if n.program:
+            for s in n.program:
+                if isinstance(s, OptionExplicitStmt):
+                    continue
+                if isinstance(s, (ClassDef, SubDef, FuncDef)):
+                    continue
+                try:
+                    interp.exec_stmt(s)
+                except Exception as e:
+                    # Attach location info if missing
+                    if getattr(e, 'vbs_pos', None) is None:
+                        setattr(e, 'vbs_pos', getattr(s, '_pos', None))
+                    _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
+                    raise
+
+    def apply_directive(n):
+        """<%@ LCID=... CODEPAGE=... %> - as if assigned at the top of the page."""
+        try:
+            if n.lcid is not None:
+                resp.SetProperty("LCID", n.lcid)
+            if n.codepage is not None:
+                resp.SetProperty("CODEPAGE", n.codepage)
+        except Exception:
+            pass
+
+    # 2b. IIS executes the <script runat="server"> blocks written in ANOTHER
+    # language than the page's before the page's own script, wherever those
+    # blocks sit in the file (PR #30 review, item 10); blocks in the page's own
+    # language keep document order.  They run here, once, and `run` below skips
+    # them so nothing executes twice.
+    page_lang = page_language_of(nodes)
+    ran_early: set = set()
+
+    def pre_run(n_list, cur_virt_path, stack=()):
+        for n in n_list:
+            if isinstance(n, DirectiveNode):
+                # The page's own encoding/locale matter for anything this pass
+                # writes, so it is applied before the first foreign block.
+                apply_directive(n)
+            elif isinstance(n, IncludeNode):
+                if n.path in stack:
+                    continue
+                inc_nodes = nodes_for(n.path, getattr(n, 'language', None))
+                if inc_nodes:
+                    pre_run(inc_nodes, n.virtual, stack + (n.path,))
+            elif isinstance(n, ScriptNode):
+                if not getattr(n, 'server_block', False):
+                    continue
+                if getattr(n, 'language', 'vbscript') == page_lang:
+                    continue
+                ran_early.add(id(n))
+                exec_script_node(n, cur_virt_path)
+
+    pre_run(nodes, virt_path)
 
     # 3. Execute Global Code
     # We walk the tree again and execute statements.
@@ -576,50 +686,29 @@ def exec_file_granular(phys_path: str, docroot: str, virt_path: str, interp: VBI
                         "Include nesting deeper than %d levels" % _MAX_INCLUDE_DEPTH)
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
                     raise e
-                inc_nodes = get_cached_asp_nodes(n.path, parse_fn)
+                inc_nodes = nodes_for(n.path, getattr(n, 'language', None))
                 if inc_nodes is None:
                     e = IncludeError(f"Include file not found: {n.virtual}")
                     _attach_location(e, interp, n.start_line, n.start_col, "", cur_virt_path)
                     raise e
                 run(inc_nodes, n.virtual, stack + (n.path,))
             elif isinstance(n, DirectiveNode):
-                # <%@ LCID=... CODEPAGE=... %> - same effect as assigning
-                # Response.LCID / Response.CodePage at the top of the page.
-                try:
-                    if n.lcid is not None:
-                        resp.SetProperty("LCID", n.lcid)
-                    if n.codepage is not None:
-                        resp.SetProperty("CODEPAGE", n.codepage)
-                except Exception:
-                    pass
+                apply_directive(n)
             elif isinstance(n, ScriptNode):
-                interp._current_vbs_src = n.code
-                interp._current_asp_path = cur_virt_path
-                interp._current_asp_line = int(n.start_line)
-                interp._current_asp_col = int(n.start_col)
-                # Ensure program is parsed (if missed in collect for some reason, though collect should have done it)
-                if n.program is None:
-                    try:
-                        n.program, _ = compile_asp_nodes([n])
-                    except Exception as e:
-                        _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
-                        raise
-
-                if n.program:
-                    for s in n.program:
-                        if isinstance(s, OptionExplicitStmt):
-                            continue
-                        if isinstance(s, (ClassDef, SubDef, FuncDef)):
-                            continue
-                        try:
-                            interp.exec_stmt(s)
-                        except Exception as e:
-                            # Attach location info if missing
-                            if getattr(e, 'vbs_pos', None) is None:
-                                setattr(e, 'vbs_pos', getattr(s, '_pos', None))
-                            _attach_location(e, interp, n.start_line, n.start_col, n.code, cur_virt_path)
-                            raise
+                if id(n) in ran_early:
+                    continue
+                exec_script_node(n, cur_virt_path)
             elif isinstance(n, ExprNode):
+                if getattr(n, 'language', 'vbscript') == 'jscript':
+                    try:
+                        val = js_host(interp).eval_expression(n.expr, cur_virt_path,
+                                                             int(n.start_line))
+                        interp.ctx.Response.Write(val)
+                    except Exception as e:
+                        _attach_location(e, interp, n.start_line, n.start_col, n.expr, cur_virt_path)
+                        raise
+                    continue
+
                 interp._current_vbs_src = n.expr
                 interp._current_asp_path = cur_virt_path
                 interp._current_asp_line = int(n.start_line)

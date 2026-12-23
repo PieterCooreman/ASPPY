@@ -26,6 +26,7 @@ from typing import Any, Optional
 # connection), to keep importing this module cheap for pages without ADO.
 sqlite3 = None
 pyodbc = None
+pymysql = None
 
 
 def _ensure_sqlite3():
@@ -43,6 +44,16 @@ def _ensure_pyodbc():
         except Exception:
             pyodbc = None
     return pyodbc
+
+
+def _ensure_pymysql():
+    global pymysql
+    if pymysql is None:
+        try:
+            pymysql = importlib.import_module('pymysql')
+        except Exception:
+            pymysql = None
+    return pymysql
 
 from .vb_runtime import remember_field, vbs_cstr, vbs_cbool
 from .vm.values import VBEmpty, VBNothing, VBNull
@@ -482,6 +493,70 @@ class _SQLiteProviderAdapter(_ADOProviderAdapter):
             raise_runtime('ADO_UNSPECIFIED', f"Connection Open error: {e}")
 
 
+class _MySQLProviderAdapter(_ADOProviderAdapter):
+    """Native MySQL/MariaDB backend via the pure-Python ``pymysql`` driver.
+
+    Reads the standard ADO/ODBC-style attributes used by the framework's
+    connection string: ``Server``, ``Database``, ``User``/``User ID``,
+    ``Password``/``Pwd`` and an optional ``Port``.
+    """
+
+    kind = "mysql"
+    capabilities = ProviderCapabilities(
+        can_open=True,
+        uses_stdlib_only=False,
+        supports_transactions=True,
+        supports_positional_params=False,
+        supports_named_params=False,
+        supports_multiple_recordsets=False,
+        supports_schema_discovery=False,
+        notes="Requires pymysql; native TCP connection, no ODBC driver needed",
+    )
+
+    def open(self, conn: 'ADOConnection', info: ParsedConnectionString):
+        if _ensure_pymysql() is None:
+            raise_runtime(
+                'ADO_PROVIDER_NOT_FOUND',
+                "MySQL adapter needs the pymysql package. Install it with "
+                "`pip install pymysql`.",
+            )
+        attrs = info.attrs
+        host = _pick_attr(attrs, 'server', 'address', 'addr', 'data source',
+                          'host', 'location') or '127.0.0.1'
+        database = _pick_attr(attrs, 'database', 'initial catalog', 'name',
+                              'db')
+        user = _pick_attr(attrs, 'user id', 'uid', 'user', 'username')
+        password = _pick_attr(attrs, 'password', 'pwd')
+        port_raw = _pick_attr(attrs, 'port')
+        try:
+            port = int(port_raw) if port_raw else 3306
+        except ValueError:
+            port = 3306
+        try:
+            db = pymysql.connect(
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                database=database,
+                charset='utf8mb4',
+                autocommit=True,
+                connect_timeout=5,
+            )
+            conn._conn = db
+            conn._pool_key = None
+            conn._is_open = True
+            conn.State = adStateOpen
+            conn._db_path = database
+            conn._provider_kind = self.kind
+            _ado_thread.last_conn = conn
+            conns = _get_open_conns()
+            if conn not in conns:
+                conns.append(conn)
+        except Exception as e:
+            raise_runtime('ADO_UNSPECIFIED', f"Connection Open error: {e}")
+
+
 class _UnavailableProviderAdapter(_ADOProviderAdapter):
     def __init__(self, kind: str, *, notes: str = ""):
         self.kind = kind or "unknown"
@@ -845,8 +920,8 @@ _PROVIDER_ADAPTERS: dict[str, _ADOProviderAdapter] = {
     'odbc': _ODBCProviderAdapter(),
     'postgresql': _ODBCProviderAdapter(),
     'sqlserver': _UnavailableProviderAdapter('sqlserver', notes='Planned adapter contract; likely via ODBC or native SQL Server driver'),
-    'mysql': _UnavailableProviderAdapter('mysql', notes='Planned adapter contract; likely via ODBC or native MySQL driver'),
-    'mariadb': _UnavailableProviderAdapter('mariadb', notes='Planned adapter contract; likely via ODBC or native MariaDB driver'),
+    'mysql': _MySQLProviderAdapter(),
+    'mariadb': _MySQLProviderAdapter(),
     'oracle': _UnavailableProviderAdapter('oracle', notes='Planned adapter contract; typically requires external Oracle client/driver'),
     'mongodb': _UnavailableProviderAdapter('mongodb', notes='Planned adapter contract; document model may need non-tabular ADO mapping'),
     'text': _UnavailableProviderAdapter('text', notes='Planned adapter contract; CSV/text folder provider semantics'),
@@ -875,9 +950,9 @@ def _should_route_to_odbc(info: ParsedConnectionString) -> bool:
     has_odbc_marker = ('dsn' in attrs) or ('driver' in attrs)
     if not has_odbc_marker:
         return False
-    if kind in ('sqlite', 'access', 'excel'):
+    if kind in ('sqlite', 'access', 'excel', 'mysql', 'mariadb'):
         return False
-    return kind in ('odbc', 'sqlserver', 'mysql', 'mariadb', 'postgresql', 'oracle', 'unknown')
+    return kind in ('odbc', 'sqlserver', 'postgresql', 'oracle', 'unknown')
 
 
 def list_provider_adapters() -> list[str]:
@@ -1523,6 +1598,15 @@ class ADORecordset:
         # See Interpreter._eval_object_ref.
         remember_field(f, v)
         return v
+
+    def __js_index_get__(self, key) -> Any:
+        """JScript's view: ``rs("f")`` is the Field object, as on IIS.
+
+        VBScript resolves the Field's default member for you; JScript does not,
+        so a page there writes ``rs("f").Value`` and it has to work - a Null
+        column then reads as ``null`` instead of throwing.
+        """
+        return self.Fields.Item(key)
 
     def __vbs_index_set__(self, key, value):
         """rs("field") = value  — sets the field on the current row."""

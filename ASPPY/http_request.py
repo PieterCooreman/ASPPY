@@ -94,6 +94,17 @@ class NameValueCollection:
     def __vbs_index_get__(self, key):
         return self.Item(key)
 
+    def __js_index_get__(self, key):
+        """JScript's view of a collection item.
+
+        IIS gives JScript the collection item itself - even for a key that is
+        not there, where it is an EMPTY item rather than Empty: ``typeof`` is
+        "object", ``.Count`` is 0, ``String()`` is "undefined" and it compares
+        unequal to both ``null`` and ``undefined``.  The bridge turns an empty
+        IStringList into exactly that object.
+        """
+        return self.Item(key)
+
     def __iter__(self):
         # For Each over collection yields keys
         return iter(self._m.keys())
@@ -473,6 +484,17 @@ class Request:
         v = self.Item(key)
         # Never return None/null from Request()
         return "" if v is None else v
+
+    def __js_index_get__(self, key):
+        """JScript: a key found in no collection is an empty item object.
+
+        Same shape as the per-collection item (see
+        ``NameValueCollection.__js_index_get__``): JScript tests a missing key
+        with ``== null`` / ``.Count``, and IIS gives it an object with
+        ``Count == 0`` whose text is "undefined".
+        """
+        v = self.Item(key)
+        return IStringList([]) if v is None else v
 
     @property
     def ClientCertificate(self):
