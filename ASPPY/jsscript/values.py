@@ -322,10 +322,11 @@ class NativeFunction(JSObject):
 class JSRegExp(JSObject):
     """A compiled regular expression with JScript's ``exec``/``test`` state."""
 
-    __slots__ = ("pattern", "flags", "last_index", "_rx", "_global")
+    __slots__ = ("pattern", "flags", "last_index", "_rx", "_global", "rt")
 
     def __init__(self, pattern, flags, rt):
         super().__init__(rt.regexp_prototype if rt else None, "RegExp")
+        self.rt = rt
         self.pattern = pattern
         self.flags = flags
         self.last_index = 0
@@ -380,7 +381,11 @@ class JSRegExp(JSObject):
         # code leans on that: `Mo.U()` in the MAE framework calls
         # `fromURIString(match[3])`, and a query-less URL leaves group 3
         # unmatched, so ES semantics would blow up on `undefined.split("&")`.
-        arr = JSArray(None, [g if g is not None else "" for g in m.groups()])
+        #
+        # The result is a real Array (so `join`, `slice`, ... work): JScript
+        # returns an Array with extra index/input members, not a plain object.
+        proto = self.rt.array_prototype if self.rt is not None else None
+        arr = JSArray(proto, [g if g is not None else "" for g in m.groups()])
         arr.items.insert(0, m.group(0))
         arr.define("index", m.start())
         arr.define("input", string)
@@ -391,6 +396,60 @@ class JSRegExp(JSObject):
 
     def __repr__(self):
         return "/%s/%s" % (self.pattern, self.flags)
+
+
+class ArgumentsArray(JSArray):
+    """``arguments`` with JScript's parameter linkage.
+
+    ``arguments[i]`` and the i-th named parameter are the same slot: writing
+    either one is visible through the other (ES3 10.1.8).  The engine keeps
+    parameters in the call frame's ``vars`` dict, so the array delegates the
+    mapped indices there.
+    """
+
+    __slots__ = ("_vars", "_params")
+
+    def __init__(self, proto, args, vars_map, params):
+        super().__init__(proto, args)
+        self._vars = vars_map
+        self._params = tuple(params or ())
+
+    def _mapped(self, key):
+        idx = array_index(key)
+        if idx is not None and idx < len(self._params):
+            return self._params[idx]
+        return None
+
+    def get(self, key, rt=None):
+        name = self._mapped(key)
+        if name is not None:
+            return self._vars.get(name, UNDEFINED)
+        return super().get(key, rt)
+
+    def put(self, key, value, rt=None):
+        name = self._mapped(key)
+        if name is not None:
+            self._vars[name] = value
+        super().put(key, value, rt)
+
+
+class JSDateVariant(JSObject):
+    """A COM date as JScript sees it: ``typeof`` is ``"date"``.
+
+    IIS hands an ADO date field over as a VARIANT of type VT_DATE; JScript
+    reports ``typeof`` ``"date"`` for it, prints it as a date string and lets
+    ``new Date(value)`` copy it.
+    """
+
+    __slots__ = ("ms",)
+    js_typeof_name = "date"
+
+    def __init__(self, ms, rt):
+        super().__init__(rt.date_prototype if rt is not None else None, "Date")
+        self.ms = ms
+
+    def __repr__(self):
+        return "<JSDateVariant %r>" % self.ms
 
 
 class JSError(Exception):

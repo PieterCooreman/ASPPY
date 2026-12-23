@@ -16,14 +16,29 @@ This module makes JScript a first-class citizen of an ASPPY page:
 from __future__ import annotations
 
 import builtins as _py_builtins
+import datetime as _datetime
 
 from ..vb_errors import ErrorDef, VBScriptError
 from ..vm.values import VBArray, VBEmpty, VBNothing, VBNull
 from .runtime import Runtime
 from .values import (
-    DONT_ENUM, JSError, JSParseError, JSArray, JSFunction, JSObject,
-    JSStringObject, NativeFunction, NULL, UNDEFINED, js_to_string, to_object,
+    DONT_ENUM, JSError, JSParseError, JSArray, JSDateVariant, JSFunction,
+    JSObject, JSStringObject, NativeFunction, NULL, UNDEFINED, js_to_string,
+    to_object,
 )
+
+#: Python types that stand for a COM date field.
+_DATE_TYPES = (_datetime.datetime, _datetime.date)
+
+
+def _vb_date_ms(value):
+    """Milliseconds since the epoch for an ADO date, read as local time."""
+    from .builtins_date import _naive_ms
+    if not isinstance(value, _datetime.datetime):
+        value = _datetime.datetime(value.year, value.month, value.day)
+    if value.tzinfo is not None:
+        return value.timestamp() * 1000.0
+    return _naive_ms(value.replace(microsecond=value.microsecond // 1000 * 1000))
 
 #: Programmatic identifiers that must never leak into the JScript global scope.
 _HIDDEN_PREFIX = "_"
@@ -492,6 +507,10 @@ def to_js(value, rt, _seen=None):
         # ASPPY's collections hand back str subclasses (IStringList) that also
         # behave as iterables; the engine needs plain str semantics.
         return str(value)
+    if isinstance(value, _DATE_TYPES):
+        # An ADO date field is a VT_DATE on IIS: typeof "date", printable as a
+        # date, and accepted by new Date(value).
+        return JSDateVariant(_vb_date_ms(value), rt)
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).decode("latin-1", "replace")
     if isinstance(value, list):
@@ -526,6 +545,12 @@ def to_js(value, rt, _seen=None):
                               rt, getattr(value, "__name__", "native"))
     wrapper = rt.host_object(value)
     return wrapper
+
+
+def _is_js_date(value):
+    """True for a JScript ``Date`` (built in the engine, not by this module)."""
+    from .builtins_date import JSDate
+    return isinstance(value, JSDate)
 
 
 def to_py(value, rt=None, display=False):
@@ -567,6 +592,10 @@ def to_py(value, rt=None, display=False):
         # A function handed to VBScript has to be callable from there: IIS
         # exposes it as a dispatch with a default member, we use a callable.
         return js_callable(value, rt)
+    if getattr(value, "js_typeof_name", None) == "date" or _is_js_date(value):
+        # A Date crosses to COM as a date, not as an opaque object.
+        from .builtins_date import date_to_python
+        return date_to_python(value.ms)
     if isinstance(value, JSObject):
         if display:
             return js_to_string(value)

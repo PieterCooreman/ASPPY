@@ -5,8 +5,8 @@ from __future__ import annotations
 from . import ast
 from .interp import Env, Interpreter, _Return
 from .values import (
-    DONT_ENUM, JSError, JSArray, JSFunction, JSObject, JSRegExp, NativeFunction,
-    NULL, UNDEFINED, JSParseError, js_to_string, to_integer,
+    DONT_ENUM, ArgumentsArray, JSError, JSArray, JSFunction, JSObject, JSRegExp,
+    NativeFunction, NULL, UNDEFINED, JSParseError, js_to_string, to_integer,
 )
 
 #: HRESULTs JScript uses for its own failures, mirrored from the error name.
@@ -162,6 +162,11 @@ class Runtime:
             return "string"
         if isinstance(value, (JSFunction, NativeFunction)):
             return "function"
+        # A value with its own JScript type name: a COM date is "date", which
+        # is neither "object" nor "number" on IIS.
+        type_name = getattr(value, "js_typeof_name", None)
+        if type_name is not None:
+            return type_name
         if isinstance(value, JSObject):
             return "object"
         # Bridged host objects: expose their own type name.
@@ -177,7 +182,8 @@ class Runtime:
         params = fn.params
         for i, name in enumerate(params):
             env.vars[name] = args[i] if i < len(args) else UNDEFINED
-        arguments = JSArray(self.array_prototype, args)
+        # arguments[i] and the i-th parameter are the same slot in JScript.
+        arguments = ArgumentsArray(self.array_prototype, args, env.vars, params)
         arguments.define("callee", fn, DONT_ENUM)
         arguments.define("length", len(args), DONT_ENUM)
         env.vars["arguments"] = arguments

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import datetime
 import math
+import re
 import time
 
 from .values import (
-    DONT_ENUM, JSError, JSObject, NativeFunction, NULL, UNDEFINED,
+    DONT_ENUM, JSDateVariant, JSError, JSObject, NativeFunction, NULL, UNDEFINED,
     js_to_string, number_to_string, to_integer, to_number,
 )
 
@@ -38,31 +39,69 @@ def _now_ms():
     return time.time() * 1000.0
 
 
+def date_to_python(ms):
+    """The COM face of a JScript date: a naive local ``datetime``.
+
+    A Date handed to ``Session``, a Dictionary or an ADO field becomes a VARIANT
+    date on IIS, and comes back as one; keeping a wrapper object instead would
+    lose the value (and make ``typeof`` lie on the way back).
+    """
+    if isinstance(ms, float) and math.isnan(ms):
+        return None
+    return _local_dt(ms).replace(microsecond=int(ms) % 1000 * 1000)
+
+
 def _clamp_js_ms(ms):
     if isinstance(ms, float) and (math.isnan(ms) or math.isinf(ms)):
         return float("nan")
     return ms
 
 
-def _local_dt(ms):
+#: The zone dates are rendered in.  ``None`` means the server's own zone,
+#: including the daylight-saving rule that applied on the *date in question* -
+#: which is what IIS does, and what makes a July date in Brussels UTC+2.
+#: Tests (and embedders that want a fixed zone) can set a ``tzinfo`` here.
+_ZONE = None
+
+
+def _local_offset_seconds(ms):
+    """Seconds east of UTC for the instant ``ms``, daylight saving included."""
     try:
-        return datetime.datetime.fromtimestamp(ms / 1000.0)
+        utc = datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc)
     except (OSError, OverflowError, ValueError):
-        # Windows refuses pre-epoch local times; rebuild from the zone offset.
-        utc = datetime.datetime(1970, 1, 1) + datetime.timedelta(milliseconds=ms)
-        return utc + datetime.timedelta(seconds=-time.timezone)
+        return -float(time.timezone)
+    zone = _ZONE
+    if zone is not None:
+        return utc.astimezone(zone).utcoffset().total_seconds()
+    return utc.astimezone().utcoffset().total_seconds()
+
+
+def _local_dt(ms):
+    """Naive local wall-clock time for ``ms``."""
+    try:
+        utc = datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        utc = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + \
+            datetime.timedelta(milliseconds=ms)
+    return (utc + datetime.timedelta(seconds=_local_offset_seconds(ms))).replace(tzinfo=None)
 
 
 def _naive_ms(dt):
     """Milliseconds for a naive datetime read as local wall-clock time."""
+    zone = _ZONE
+    if zone is not None:
+        # A pinned zone must interpret wall-clock input as well as render it,
+        # otherwise `new Date(2020, 6, 1, 12)` and toString() disagree.
+        return dt.replace(tzinfo=zone).timestamp() * 1000.0
     try:
         return dt.timestamp() * 1000.0
     except (OSError, OverflowError, ValueError):
-        # The Windows CRT's mktime rejects times before 1970, so fall back to
-        # treating the wall clock as UTC and subtracting the zone's offset.
+        # The Windows CRT's mktime rejects times before 1970, so convert with
+        # the zone offset that applied around that instant.
         import calendar
-        utc = calendar.timegm(dt.timetuple()) * 1000.0 + dt.microsecond / 1000.0
-        return utc + time.timezone * 1000.0
+        guess = calendar.timegm(dt.timetuple())
+        offset = _local_offset_seconds(guess * 1000.0)
+        return (guess - offset) * 1000.0 + dt.microsecond / 1000.0
 
 
 def _make_time(year, month, day, hours, minutes, seconds, millis):
@@ -82,32 +121,88 @@ def _make_time(year, month, day, hours, minutes, seconds, millis):
     return _naive_ms(base)
 
 
+#: A named zone with an offset, anywhere in the string: JScript's own
+#: toString() writes "Fri Jan 31 10:05:03 UTC+0100 2020", so the zone sits in
+#: the middle, before the year.
+_TZ_NAMED_OFFSET_RE = re.compile(
+    r"(?:GMT|UTC)\s*(?P<sign>[+-])\s*(?P<h>\d{1,2}):?(?P<m>\d{2})?", re.IGNORECASE)
+#: A trailing bare "GMT"/"UTC"/"Z" means UTC.
+_TZ_BARE_RE = re.compile(r"(?:\s+|^)(?:GMT|UTC|Z)\s*$", re.IGNORECASE)
+#: A trailing numeric offset, RFC style: "… 09:05:03 +0100" / "+01:00".
+_TZ_NUMERIC_RE = re.compile(r"\s(?P<sign>[+-])(?P<h>\d{2}):?(?P<m>\d{2})\s*$")
+_WEEKDAY_PREFIX_RE = re.compile(
+    r"^\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+", re.IGNORECASE)
+
+#: Date/time body formats JScript accepts, tried in order.  The list covers
+#: what ASP pages actually write: US M/D/Y with AM/PM, ISO-ish Y/M/D, RFC 1123
+#: with a month name, and JScript's own toString() shape.
+_DATE_FORMATS = (
+    "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M:%S",
+    "%m/%d/%Y %H:%M", "%m/%d/%Y",
+    "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
+    "%d %b %Y %H:%M:%S", "%d %b %Y %H:%M", "%d %b %Y",
+    "%b %d, %Y %H:%M:%S", "%b %d, %Y %H:%M", "%b %d, %Y",
+    "%b %d %H:%M:%S %Y", "%b %d %Y %H:%M:%S", "%b %d %Y",
+    "%d-%b-%Y %H:%M:%S", "%d-%b-%Y",
+    "%Y%m%d",
+)
+
+
+def _offset_tz(sign, hours, minutes):
+    delta = datetime.timedelta(hours=int(hours), minutes=int(minutes or 0))
+    if sign == "-":
+        delta = -delta
+    return datetime.timezone(delta)
+
+
 def _parse_date(text):
-    s = text.strip()
+    s = " ".join(text.split())
     if not s:
         return float("nan")
-    iso = s
-    if iso.endswith("Z"):
-        iso = iso[:-1] + "+00:00"
-    try:
-        dt = datetime.datetime.fromisoformat(iso)
-        if dt.tzinfo is None:
+
+    tzinfo = None
+    match = _TZ_NAMED_OFFSET_RE.search(s)
+    if match is not None:
+        tzinfo = _offset_tz(match.group("sign"), match.group("h"), match.group("m"))
+        s = (s[:match.start()] + " " + s[match.end():]).strip()
+    else:
+        match = _TZ_BARE_RE.search(s)
+        if match is not None:
+            tzinfo = datetime.timezone.utc
+            s = s[:match.start()].strip()
+        else:
+            match = _TZ_NUMERIC_RE.search(s)
+            if match is not None:
+                tzinfo = _offset_tz(match.group("sign"), match.group("h"),
+                                    match.group("m"))
+                s = s[:match.start()].strip()
+    if not s:
+        return float("nan")
+    s = _WEEKDAY_PREFIX_RE.sub("", s)
+    s = s.replace(",", " ") if s.count(",") else s
+    s = " ".join(s.split())
+    if not s:
+        return float("nan")
+
+    if tzinfo is None:
+        iso = s
+        try:
+            dt = datetime.datetime.fromisoformat(iso)
+        except ValueError:
+            dt = None
+        if dt is not None:
+            if dt.tzinfo is None:
+                return _naive_ms(dt)
             return dt.timestamp() * 1000.0
-        return dt.timestamp() * 1000.0
-    except ValueError:
-        pass
-    formats = [
-        "%Y/%m/%d %H:%M:%S", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d",
-        "%m/%d/%Y %H:%M:%S", "%m/%d/%Y", "%d %b %Y %H:%M:%S", "%d %b %Y",
-        "%b %d, %Y %H:%M:%S", "%b %d, %Y", "%a, %d %b %Y %H:%M:%S GMT",
-        "%a %b %d %Y %H:%M:%S", "%Y%m%d",
-    ]
-    for fmt in formats:
+
+    for fmt in _DATE_FORMATS:
         try:
             dt = datetime.datetime.strptime(s, fmt)
-            return dt.timestamp() * 1000.0
         except ValueError:
             continue
+        if tzinfo is None:
+            return _naive_ms(dt)
+        return dt.replace(tzinfo=tzinfo).timestamp() * 1000.0
     return float("nan")
 
 
@@ -119,7 +214,7 @@ def install_date(rt):
     proto = rt.date_prototype
 
     def conv(this):
-        if not isinstance(this, JSDate):
+        if not isinstance(this, (JSDate, JSDateVariant)):
             raise JSError(rt.type_error("Date.prototype method called on incompatible value"))
         return this
 
@@ -150,14 +245,14 @@ def install_date(rt):
         if isinstance(date.ms, float) and math.isnan(date.ms):
             return "NaN"
         dt = _local_dt(date.ms)
-        offset = -time.timezone if not time.daylight else -time.altzone
-        if dt.timetuple().tm_isdst <= 0:
-            offset = -time.timezone
+        offset = _local_offset_seconds(date.ms)
         sign = "+" if offset >= 0 else "-"
-        hours, minutes = divmod(abs(offset) // 60, 60)
-        return "%s %s %02d %04d %02d:%02d:%02d GMT%s%02d%02d" % (
+        hours, minutes = divmod(abs(int(offset)) // 60, 60)
+        # IIS: "Fri Jan 31 10:05:03 UTC+0100 2020" - no year after the weekday,
+        # the zone AFTER the time, and "UTC" instead of "GMT".
+        return "%s %s %02d %02d:%02d:%02d UTC%s%02d%02d %04d" % (
             _WEEKDAYS[(dt.weekday() + 1) % 7], _MONTHS[dt.month - 1], dt.day,
-            dt.year, dt.hour, dt.minute, dt.second, sign, hours, minutes)
+            dt.hour, dt.minute, dt.second, sign, hours, minutes, dt.year)
 
     def _to_date_string(this, args):
         date = conv(this)
@@ -219,9 +314,10 @@ def install_date(rt):
 
     def _get_timezone_offset(this, args):
         date = conv(this)
-        dt = _local_dt(date.ms)
-        offset = -time.timezone if dt.timetuple().tm_isdst <= 0 else -time.altzone
-        return -offset // 60
+        if isinstance(date.ms, float) and math.isnan(date.ms):
+            return float("nan")
+        # Minutes WEST of UTC for that date, so a Brussels July is -120.
+        return -int(_local_offset_seconds(date.ms) // 60)
 
     def _make_setter(names, utc):
         """Build a ``setXxx`` method with ECMAScript overflow normalisation."""
@@ -360,7 +456,7 @@ def _Date_from_args(args, rt):
         return JSDate(_now_ms(), rt)
     if len(args) == 1:
         value = args[0]
-        if isinstance(value, JSDate):
+        if isinstance(value, (JSDate, JSDateVariant)):
             return JSDate(value.ms, rt)
         if isinstance(value, str):
             return JSDate(_parse_date(value), rt)

@@ -12,6 +12,7 @@ import math
 import random
 import time
 import urllib.parse
+from decimal import Decimal, ROUND_HALF_UP
 
 from ..vb_runtime import VBScriptRuntimeError
 
@@ -624,8 +625,10 @@ def _install_string(rt):
         if not isinstance(rx, JSRegExp):
             rx = rt.make_regexp(rx if rx is not UNDEFINED else "", "")
         if "g" not in rx.flags:
-            return rx.exec(s)
-        rt.regexp_statics.setdefault("$1", "")
+            result = rx.exec(s)
+            # match() sets RegExp.$1..$9 exactly like exec() does.
+            _update_statics(rt, rx, result, s)
+            return result
         results = JSArray(rt.array_prototype)
         pos = 0
         while pos <= len(s):
@@ -635,6 +638,7 @@ def _install_string(rt):
             results.items.append(m.group(0))
             pos = m.end() if m.end() > m.start() else m.end() + 1
         if not results.items:
+            rt.regexp_statics["$1"] = ""
             return NULL
         return results
 
@@ -711,13 +715,18 @@ def _install_string(rt):
         return wrapper
 
     for name, open_tag, close_tag in (
-        ("anchor", '<a name="', '">'), ("big", "<big>", "</big>"),
+        ("big", "<big>", "</big>"),
         ("blink", "<blink>", "</blink>"), ("bold", "<b>", "</b>"),
         ("fixed", "<tt>", "</tt>"), ("italics", "<i>", "</i>"),
         ("small", "<small>", "</small>"), ("strike", "<strike>", "</strike>"),
         ("sub", "<sub>", "</sub>"), ("sup", "<sup>", "</sup>"),
     ):
         define_method(proto, name, _html(open_tag, close_tag), rt)
+
+    def _anchor(this, args):
+        # `"x".anchor("n")` is <a name="n">x</a>: the argument is the name, not
+        # the text (JScript 5.8 keeps the pre-HTML-4 signature).
+        return '<a name="%s">%s</a>' % (js_to_string(_arg(args, 0)), conv(this))
 
     def _fontcolor(this, args):
         return '<font color="%s">%s</font>' % (js_to_string(_arg(args, 0)), conv(this))
@@ -728,6 +737,7 @@ def _install_string(rt):
     def _link(this, args):
         return '<a href="%s">%s</a>' % (js_to_string(_arg(args, 0)), conv(this))
 
+    define_method(proto, "anchor", _anchor, rt, 1)
     define_method(proto, "fontcolor", _fontcolor, rt, 1)
     define_method(proto, "fontsize", _fontsize, rt, 1)
     define_method(proto, "link", _link, rt, 1)
@@ -766,6 +776,11 @@ def _clamp_index(value, length, default):
 
 
 def _split_regexp(s, rx, limit, rt):
+    """``String.prototype.split`` with a RegExp separator.
+
+    JScript drops empty parts here (",a,,b,".split(/,/) is ["a","b"]), where
+    ECMAScript keeps them; a *string* separator still keeps its empty parts.
+    """
     out = JSArray(rt.array_prototype)
     pos = 0
     length = len(s)
@@ -774,22 +789,27 @@ def _split_regexp(s, rx, limit, rt):
             return out
         out.items.append("")
         return out
+
+    def add(part):
+        if part != "":
+            out.items.append(part)
+
     while pos < length:
         m = rx._rx.search(s, pos)
         if m is None:
             break
         if m.end() == pos and m.start() == pos:
-            out.items.append(s[pos])
+            add(s[pos])
             pos += 1
             continue
-        out.items.append(s[pos:m.start()])
+        add(s[pos:m.start()])
         for g in m.groups():
             out.items.append(g if g is not None else UNDEFINED)
         pos = m.end()
         if len(out.items) >= limit:
             break
     if pos <= length:
-        out.items.append(s[pos:])
+        add(s[pos:])
     return JSArray(rt.array_prototype, out.items[:limit])
 
 
@@ -859,6 +879,39 @@ def _replace_regexp(s, rx, replacement, rt):
 # Number / Boolean
 # ---------------------------------------------------------------------------
 
+_RADIX_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def _number_radix_string(value, radix):
+    """``Number.prototype.toString(radix)``, fractions included.
+
+    JScript writes a fractional part in the target base too: ``(0.5).toString(2)``
+    is ``0.1``.  The fraction is expanded by repeated multiplication until it
+    either terminates or reaches double precision (52 bits of mantissa), which
+    is where the binary digits of an IEEE double end.
+    """
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return number_to_string(value)
+    negative = value < 0
+    value = abs(float(value))
+    whole = int(value)
+    out = []
+    while whole:
+        whole, rem = divmod(whole, radix)
+        out.append(_RADIX_DIGITS[rem])
+    integral = "".join(reversed(out)) or "0"
+    frac = value - int(value)
+    digits = []
+    # 64 positions is enough for any double; trailing zeros are dropped.
+    while frac and len(digits) < 64:
+        frac *= radix
+        digit = int(frac)
+        digits.append(_RADIX_DIGITS[digit])
+        frac -= digit
+    text = integral + ("." + "".join(digits) if digits else "")
+    return "-" + text if negative else text
+
+
 def _install_number(rt):
     proto = rt.number_prototype
 
@@ -880,19 +933,7 @@ def _install_number(rt):
             return number_to_string(value)
         if not (2 <= radix <= 36):
             raise JSError(rt.range_error("Number.prototype.toString: radix out of range"))
-        if isinstance(value, float) and not value.is_integer():
-            return number_to_string(value)
-        n = int(value)
-        if n == 0:
-            return "0"
-        digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-        sign = "-" if n < 0 else ""
-        n = abs(n)
-        out = []
-        while n:
-            n, rem = divmod(n, radix)
-            out.append(digits[rem])
-        return sign + "".join(reversed(out))
+        return _number_radix_string(value, radix)
 
     def _value_of(this, args):
         return conv(this)
@@ -904,7 +945,12 @@ def _install_number(rt):
             raise JSError(rt.range_error("Number.prototype.toFixed: precision out of range"))
         if math.isnan(value) or math.isinf(value):
             return number_to_string(value)
-        return "%.*f" % (digits, value)
+        # JScript rounds the *decimal* text of the number, not the exact binary
+        # value: (2.5).toFixed(0) is 3 and (1.005).toFixed(2) is 1.01, where
+        # Python's %f (which sees 1.00499999...) gives 1.00.
+        exact = Decimal(repr(value))
+        rounded = exact.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+        return format(rounded, "f")
 
     def _to_exponential(this, args):
         value = float(conv(this))
@@ -993,6 +1039,39 @@ def _install_number(rt):
 # RegExp
 # ---------------------------------------------------------------------------
 
+#: The match statics JScript exposes on the ``RegExp`` constructor itself.
+_REGEXP_STATICS = ("$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
+                   "$&", "$`", "$'", "$_", "input", "lastMatch", "lastParen",
+                   "leftContext", "rightContext", "index")
+
+
+class _RegExpConstructor(NativeFunction):
+    """``RegExp`` plus the legacy ``RegExp.$1`` / ``lastMatch`` statics.
+
+    The statics live in ``rt.regexp_statics`` (they are per-runtime, like
+    JScript's per-engine globals) and are read as properties of the
+    constructor, so ``RegExp.$1`` works after ``exec``/``match``.
+    """
+
+    __slots__ = ("rt",)
+
+    def __init__(self, fn, rt, name="", length=0, ctor=None):
+        super().__init__(fn, rt, name, length, ctor=ctor)
+        self.rt = rt
+
+    def get(self, key, rt=None):
+        if key in _REGEXP_STATICS:
+            statics = self.rt.regexp_statics
+            if key in ("leftContext", "rightContext"):
+                alias = {"leftContext": "$`", "rightContext": "$'"}[key]
+                return statics.get(alias, "")
+            if key in statics:
+                return statics[key]
+            # JScript starts with all groups empty, not undefined.
+            return ""
+        return super().get(key, rt)
+
+
 def _install_regexp(rt):
     proto = rt.regexp_prototype
 
@@ -1067,8 +1146,8 @@ def _install_regexp(rt):
         fl = "" if flags is UNDEFINED else js_to_string(flags)
         return rt.make_regexp(pat, fl)
 
-    ctor = NativeFunction(RegExp_ctor, rt, "RegExp", 2,
-                          ctor=lambda args: RegExp_ctor(None, args))
+    ctor = _RegExpConstructor(RegExp_ctor, rt, "RegExp", 2,
+                              ctor=lambda args: RegExp_ctor(None, args))
     ctor.define("prototype", proto, DONT_ENUM)
     proto.define("constructor", ctor, DONT_ENUM)
     rt.set_global("RegExp", ctor)
@@ -1090,6 +1169,7 @@ def _update_statics(rt, rx, result, subject):
     if isinstance(result, JSArray):
         index = result.get("index")
         if isinstance(index, int) and index >= 0:
+            statics["index"] = index
             statics["$`"] = subject[:index]
             statics["$'"] = subject[index + len(statics["$&"]):]
             statics["lastParen"] = statics.get("$1", "")
@@ -1190,7 +1270,19 @@ def _install_math(rt):
     math_obj.define("cos", NativeFunction(unary(math.cos), rt, "cos", 1), DONT_ENUM)
     math_obj.define("exp", NativeFunction(unary(math.exp), rt, "exp", 1), DONT_ENUM)
     math_obj.define("floor", NativeFunction(unary(math.floor), rt, "floor", 1), DONT_ENUM)
-    math_obj.define("log", NativeFunction(unary(math.log), rt, "log", 1), DONT_ENUM)
+    def _log(this, args):
+        x = to_number(_arg(args, 0))
+        # IEEE 754 log(0) is -infinity; Python's math.log raises instead.
+        if x == 0:
+            return float("-inf")
+        if isinstance(x, float) and (math.isnan(x) or math.isinf(x)):
+            return x if math.isinf(x) and x > 0 else float("nan")
+        try:
+            return math.log(float(x))
+        except ValueError:
+            return float("nan")
+
+    math_obj.define("log", NativeFunction(_log, rt, "log", 1), DONT_ENUM)
     math_obj.define("sin", NativeFunction(unary(math.sin), rt, "sin", 1), DONT_ENUM)
     math_obj.define("sqrt", NativeFunction(unary(math.sqrt), rt, "sqrt", 1), DONT_ENUM)
     math_obj.define("tan", NativeFunction(unary(math.tan), rt, "tan", 1), DONT_ENUM)

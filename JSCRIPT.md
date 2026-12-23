@@ -170,6 +170,39 @@ objects, and correct `this` binding for method calls.
   unwinds straight to the response (IIS behaviour); a `try { … } finally { … }`
   around the call does not run its `finally`, and neither does one around
   `Server.Transfer`.
+* **The time zone offset belongs to the date, not to the process.**
+  `new Date(2020, 6, 1).getTimezoneOffset()` in Brussels is -120 and in January
+  -60, because summer time is resolved for the instant being asked about - the
+  same value IIS reports. `Date.toString()` reads
+  `Fri Jan 31 10:05:03 UTC+0100 2020`, and `toUTCString()` /
+  `toGMTString()` / `toLocaleString()` keep their separate forms.
+* **`new Date()` parses what JScript parses**: `"1/31/2020 3:04 PM"`,
+  `"2020/01/31 10:00"`, `"Fri Jan 31 10:05:03 UTC+0100 2020"` (its own
+  `toString()` output), `"Fri, 31 Jan 2020 09:05:03 GMT"` and a trailing
+  `GMT`, `UTC`, `Z` or `±HHMM` offset. Text with an explicit offset keeps that
+  offset, so `new Date("Fri, 31 Jan 2020 09:05:03 GMT").getUTCHours()` is 9
+  whatever the server zone is.
+* **An ADO date field is a date, not a string.** With an `adDate` column
+  (`Fields.Append "dt", 7, 8, 32`) `typeof rs("dt").Value` is `"date"` and its
+  `toString()` is the local date text, so `new Date(rs("dt"))` copies it.
+  VBScript side it is still a `Date` (`IsDate` is `True`, `TypeName` is
+  `"Date"`).
+* **`match()` and `exec()` return real arrays.** `join`, `length` and `index`
+  work, and the statics are set: `RegExp.$1…$9`, `lastMatch`, `leftContext`,
+  `rightContext` and `index`. An unmatched optional group is an empty string,
+  as on IIS.
+* **`split` differs by separator type**: a RegExp separator drops the empty
+  parts (`",a,,b,".split(/,/)` has 2 elements), while a string separator keeps
+  them (`",a,,b,".split(",")` has 5).
+* **Numbers keep JScript's text rules**: `(2.5).toFixed(0)` is `"3"` and
+  `(1.005).toFixed(2)` is `"1.01"` (rounded on the decimal text, not on the
+  binary value), `(0.5).toString(2)` is `"0.1"`, and `Math.log(0)` is
+  `-Infinity`.
+* **`arguments` is linked to the parameters.** `arguments[0] = 9` changes the
+  first parameter and `b = 7` shows through `arguments[1]`, for the arguments
+  that were actually passed.
+* **`"x".anchor("n")` is `'<a name="n">x</a>'`** - the argument is the name
+  attribute, like `link()` puts its argument in `href`.
 
 ## Known differences
 
@@ -233,15 +266,16 @@ asppy-check www_test                           # the upstream VBScript demo site
 A couple of `www_test` pages exercise the optional extras (MSXML/`lxml`,
 `fpdf2`). On a bare `pip install -e .` those pages are skipped with a message
 instead of failing; `pip install -e ".[all]"` renders the full site and the
-suite then reports 73 tests OK with nothing skipped.
+suite then reports 152 tests OK with nothing skipped.
 
 | Layer | File | What it pins down |
 |---|---|---|
 | Engine | `tests/test_jscript_engine.py` | ~60 cases over operators, statements, functions, objects, arrays, strings, RegExp, numbers, Date, JSON, globals, `Enumerator`, `VBArray` |
+| IIS dates/numbers | `tests/test_iis_dates_numbers.py` | 20 cases over DST offsets and `Date.toString()`/parsing, ADO `adDate` fields, `match`/`exec` arrays and `RegExp.$1`, `split` separator types, `toFixed`/`Math.log(0)`/fractional radix, `arguments` linkage, `anchor()` |
 | Pages | `tests/test_jscript_pages.py` | 18 pages under `www_jscript/` compared byte-for-byte against `tests/expected/*.txt`, plus error-page and mixed-language checks |
 | VBScript regression | `tests/test_vbscript_regression.py` | the 40-page `www_test` site still renders 40/40 |
 
-Pages are the primary test: `www_jscript/01_basics.asp` … `18_collections.asp`
+Pages are the primary test: `www_jscript/01_basics.asp` … `20_dates_numbers.asp`
 each cover one area, and their expected output is checked in. To add one, write
 the page, render it, eyeball the output against ECMAScript semantics, save it as
 `tests/expected/<page>.txt` and the golden test picks it up automatically.

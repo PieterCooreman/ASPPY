@@ -297,7 +297,9 @@ class TestStrings(JsTestCase):
             ('"abcabc".indexOf("c")', 2.0),
             ('"abcabc".lastIndexOf("c")', 5.0),
             ('"a,b,,c".split(",").length', 4.0),
-            ('"a1b2".split(/\\d/).join("-")', "a-b-"),
+            # IIS drops empty parts when the separator is a RegExp (a string
+            # separator keeps them, see the "a,b,,c" case above).
+            ('"a1b2".split(/\\d/).join("-")', "a-b"),
             ('"A".localeCompare("B") < 0', True),
         ])
 
@@ -370,7 +372,11 @@ class TestNumbers(JsTestCase):
         self.assertAll([
             ('(255).toString(16)', "ff"),
             ('(255).toString(2)', "11111111"),
-            ('(1.005).toFixed(2)', "1.00"),
+            # JScript rounds the decimal text, so 1.005 -> "1.01" (ES5, looking
+            # at the exact binary value, would say "1.00").
+            ('(1.005).toFixed(2)', "1.01"),
+            ('(2.5).toFixed(0)', "3"),
+            ('(0.5).toString(2)', "0.1"),
             ('(1234.5678).toFixed(1)', "1234.6"),
             ('(12345).toExponential(2)', "1.23e+4"),
             ('(1234.5678).toPrecision(3)', "1.23e+3"),
