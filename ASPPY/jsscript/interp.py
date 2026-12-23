@@ -160,6 +160,11 @@ class Interpreter:
         self.depth = 0
         self.filename = "<jscript>"
         self.current_line = 0
+        # Active call stack of function objects, innermost last. JScript exposes
+        # `arguments.callee.caller` and legacy ASP relies on it (the MAE
+        # framework decides how to buffer a template by comparing
+        # `arguments.callee.caller` against `M.display`).
+        self.call_stack = []
         self._stmt_handlers = {
             ast.Block: self._st_block,
             ast.VarDecl: self._st_var,
@@ -539,12 +544,27 @@ class Interpreter:
         key = self._member_key(node, env)
         return self.get_property(obj, key)
 
+    def _caller_of(self, fn):
+        """``fn.caller`` as JScript reports it: whoever called ``fn`` right now.
+
+        JScript (unlike ECMAScript) exposes the caller both as
+        ``Function.prototype.caller`` and through ``arguments.callee.caller``.
+        The answer is only meaningful while ``fn`` is still executing, so the
+        active call stack decides; anything else reads as ``null``.
+        """
+        stack = self.call_stack
+        if len(stack) >= 2 and stack[-1] is fn:
+            return stack[-2]
+        return NULL
+
     def get_property(self, obj, key):
         if obj is UNDEFINED:
             raise JSError(self.rt.type_error(
                 "'undefined' is null or not an object"))
         if obj is NULL:
             raise JSError(self.rt.type_error("'null' is null or not an object"))
+        if key == "caller" and isinstance(obj, (JSFunction, NativeFunction)):
+            return self._caller_of(obj)
         if isinstance(obj, JSObject):
             return obj.get(key, self.rt)
         if isinstance(obj, str):
@@ -625,6 +645,7 @@ class Interpreter:
                 "RangeError", "Out of stack space"))
         saved_line = self.current_line
         self.current_line = line or self.current_line
+        self.call_stack.append(fn)
         try:
             return fn.call(this_value, args)
         except JSError as exc:
@@ -638,6 +659,7 @@ class Interpreter:
             raise JSError(self.rt.error_object(
                 "RangeError", "Out of stack space")) from None
         finally:
+            self.call_stack.pop()
             self.current_line = saved_line
             self.depth -= 1
 

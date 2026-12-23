@@ -221,7 +221,8 @@ def _install_function(rt):
         from .parser import parse
         from . import ast
         try:
-            program = parse("(" + source + ")", "Function")
+            program = parse("(" + source + ")", "Function",
+                            asp_mode=getattr(rt, "asp_mode", False))
         except Exception as exc:
             raise JSError(rt.syntax_error(str(exc))) from None
         expr = program.body[0].expr
@@ -1409,7 +1410,8 @@ def _install_globals(rt):
         "encodeURIComponent": NativeFunction(lambda this, args: encode_uri(js_to_string(_arg(args, 0)), _URI_SAFE_COMPONENT), rt, "encodeURIComponent", 1),
         "decodeURI": NativeFunction(lambda this, args: decode_uri(js_to_string(_arg(args, 0))), rt, "decodeURI", 1),
         "decodeURIComponent": NativeFunction(lambda this, args: decode_uri(js_to_string(_arg(args, 0))), rt, "decodeURIComponent", 1),
-        "ActiveXObject": NativeFunction(_active_x_object, rt, "ActiveXObject", 1, ctor=_active_x_object),
+        "ActiveXObject": NativeFunction(_active_x_object, rt, "ActiveXObject", 1,
+                                     ctor=lambda args: _active_x_object(None, args)),
         "GetObject": NativeFunction(_get_object, rt, "GetObject", 1),
         "Enumerator": NativeFunction(_enumerator, rt, "Enumerator", 1,
                                      ctor=lambda args: _enumerator(None, args)),

@@ -1546,6 +1546,25 @@ class VBScriptRegExp:
         return VBScriptRegExpMatches(out)
 
 
+def _strip_stream_bom(raw, charset):
+    """Decode ADODB.Stream text bytes, dropping a leading BOM.
+
+    ADODB.Stream in text mode sniffs the BOM and hides it, so ``ReadText`` of
+    a UTF-8 file returns text that starts with the first real character. Legacy
+    ASP depends on that: files are read whole and handed to ``new Function`` or
+    parsed with anchored regexes, and a stray ``\\ufeff`` defeats both.
+    """
+    cs = (charset or "utf-8").strip().lower().replace("_", "-")
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode(charset or "utf-8", errors="replace")
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        if cs in ("unicode", "utf-16", "utf16", "utf-16le", "utf-16be",
+                  "ucs-2", "unicodefffe", "utf-32"):
+            return raw.decode("utf-16", errors="replace")
+    text = raw.decode(charset or "utf-8", errors="replace")
+    return text[1:] if text[:1] == "\ufeff" else text
+
+
 class ADODBStream:
     """Sandboxed ADODB.Stream shim.
 
@@ -1889,9 +1908,9 @@ class ADODBStream:
             raw = f.read()
         cs = vbs_cstr(getattr(self, 'Charset', '') or 'utf-8')
         try:
-            self._buf_text = raw.decode(cs, errors='replace')
+            self._buf_text = _strip_stream_bom(raw, cs)
         except Exception:
-            self._buf_text = raw.decode('utf-8', errors='replace')
+            self._buf_text = _strip_stream_bom(raw, 'utf-8')
         self._pos = 0
 
     def SaveToFile(self, filename, option=adSaveCreateOverWrite):
@@ -1981,6 +2000,10 @@ class ADODBStream:
             else:
                 chunk = bytes(self._buf_bin[start:start + n])
                 self._pos = start + len(chunk)
+            if start == 0 and chunk[:3] == b"\xef\xbb\xbf":
+                # Same BOM hiding as LoadFromFile: reading from the start of a
+                # UTF-8 file must not hand back a leading "\ufeff".
+                chunk = chunk[3:]
             try:
                 return chunk.decode(cs, errors='strict')
             except Exception:

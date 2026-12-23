@@ -58,7 +58,11 @@ class AspScriptHost:
     def __init__(self, ctx, interp):
         self.ctx = ctx
         self.interp = interp
-        self.rt = Runtime()
+        self.rt: Runtime = Runtime()
+        # ASP's JScript flavour, not plain ECMAScript: code compiled at run time
+        # through `new Function(...)` has to accept the same extensions the page
+        # itself does (e.g. `Session("k") = v`). See Parser(asp_mode=...).
+        self.rt.asp_mode = True
         self._wrappers = {}
         self._published = set()
         self._vb_callables = {}

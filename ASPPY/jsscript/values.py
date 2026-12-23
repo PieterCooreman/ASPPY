@@ -375,7 +375,12 @@ class JSRegExp(JSObject):
             return NULL
         if self._global:
             self.last_index = m.end() if m.end() > m.start() else m.end() + 1
-        arr = JSArray(None, [g if g is not None else UNDEFINED for g in m.groups()])
+        # JScript, unlike ECMAScript, fills a capture group that did not
+        # participate in the match with "" rather than undefined. Legacy ASP
+        # code leans on that: `Mo.U()` in the MAE framework calls
+        # `fromURIString(match[3])`, and a query-less URL leaves group 3
+        # unmatched, so ES semantics would blow up on `undefined.split("&")`.
+        arr = JSArray(None, [g if g is not None else "" for g in m.groups()])
         arr.items.insert(0, m.group(0))
         arr.define("index", m.start())
         arr.define("input", string)
