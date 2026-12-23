@@ -38,7 +38,11 @@ def _nul_terminate(s: str) -> str:
 
 
 class ResponseEndException(Exception):
-    pass
+    """Response.End()/Flush - the page stops here, without running finally."""
+
+    #: Tells the script engines to skip ``finally`` blocks (IIS does).
+    _asp_page_abort = True
+
 
 
 class RenderResult:

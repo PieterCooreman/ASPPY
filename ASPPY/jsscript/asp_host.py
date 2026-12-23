@@ -15,8 +15,8 @@ from ..ast_nodes import Ident
 from ..vb_runtime import VBScriptRuntimeError
 from ..vm.values import VBEmpty
 from .asp_bridge import (
-    HostObject, JScriptError, compilation_error_from_js, error_from_js, to_js,
-    to_py,
+    HostObject, JScriptError, compilation_error_from_js, error_from_js, js_callable,
+    to_js, to_py,
 )
 from .parser import parse
 from .runtime import Runtime
@@ -169,10 +169,11 @@ class AspScriptHost:
         if proc is not None:
             return True, self._wrap_vb_proc(upper, proc)
         env = getattr(self.interp, "env", None)
-        if env is not None:
-            value = env.get(upper, None)
-            if value is not None and value is not VBEmpty:
-                return True, to_js(value, self.rt)
+        if env is not None and upper in env:
+            # A name the page DECLARED (Dim, or a JScript var already mirrored)
+            # is visible even while it still holds Empty - IIS declares page
+            # globals at compile time, so reading one is never "undefined".
+            return True, to_js(env[upper], self.rt)
         proc = None
         try:
             proc = self.interp._get_proc(upper)
@@ -216,28 +217,26 @@ class AspScriptHost:
         for name, value in list(rt.globals.props.items()):
             if name in _ASP_GLOBALS:
                 continue
-            upper = name.upper()
-            if upper in self._published and not isinstance(
-                    value, (JSFunction, NativeFunction)):
-                continue
             if not name.replace("_", "").replace("$", "").isalnum():
                 continue
-            if upper in env and not isinstance(value, (JSFunction, NativeFunction)):
-                # Already mirrored as a value; keep it in sync.
-                env[upper] = to_py(value, rt)
+            upper = name.upper()
+            if isinstance(value, (JSFunction, NativeFunction)):
+                # A function is published once; re-wrapping it on every unit
+                # would throw away the callable VBScript already holds.
+                if upper not in env:
+                    env[upper] = js_callable(value, rt, after=self.publish_globals)
+                    self._published.add(upper)
                 continue
-            env[upper] = self._to_vb_value(value)
+            # Values are mirrored every time: a block that assigns a global
+            # (`var jv = 11`) must be visible to VBScript that runs afterwards,
+            # and a hoisted declaration must not hide the later assignment.
+            env[upper] = to_py(value, rt)
             self._published.add(upper)
 
     def _to_vb_value(self, value):
         rt = self.rt
         if isinstance(value, (JSFunction, NativeFunction)):
-            def call_vb(*args):
-                js_args = [to_js(a, rt) for a in args]
-                result = value.call(rt.globals, js_args)
-                return to_py(result, rt)
-            call_vb.__name__ = getattr(value, "name", "") or "jsfunction"
-            return call_vb
+            return js_callable(value, rt, after=self.publish_globals)
         return to_py(value, rt)
 
     # -- execution ---------------------------------------------------------

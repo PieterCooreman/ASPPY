@@ -252,7 +252,7 @@ class TestObjectRoundTrip(unittest.TestCase):
             """
         status, body = render_page(source, "obj_session.asp")
         self.assertEqual(status, 200, body)
-        self.assertEqual(body.strip(), "5|t|6|true")
+        self.assertEqual(body.strip(), "5|t|6|True")
 
     def test_dictionary_round_trip(self):
         source = _JSCRIPT + """\

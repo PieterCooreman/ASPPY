@@ -96,6 +96,10 @@ def make_asp_error(request_path: str, exc: Exception) -> ASPError:
 
 
 class ServerTransferException(Exception):
+    #: Server.Transfer ends the page too; like Response.End it must not let a
+    #: JScript ``finally`` block write into the response (IIS behaviour).
+    _asp_page_abort = True
+
     def __init__(self, target: str):
         super().__init__(target)
         self.target = target

@@ -93,7 +93,7 @@ class TestRecordsetFromJScript(unittest.TestCase):
             status, body = doc.render("fields.asp")
         self.assertEqual(status, 200, body)
         self.assertEqual(body.strip(),
-                         "alpha|alpha|alpha|true|4|3|alpha")
+                         "alpha|alpha|alpha|True|4|3|alpha")
 
     def test_null_column_reads_as_null(self):
         source = _JSCRIPT + """\
@@ -116,7 +116,7 @@ class TestRecordsetFromJScript(unittest.TestCase):
             status, body = doc.render("nulls.asp")
         self.assertEqual(status, 200, body)
         self.assertEqual(body.strip(),
-                         "null|null|true|true|object|false|true")
+                         "null|null|True|true|object|false|true")
 
     def test_vbscript_keeps_the_default_member(self):
         # The JScript view must not change what a VBScript page sees.

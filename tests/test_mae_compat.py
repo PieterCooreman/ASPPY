@@ -253,7 +253,7 @@ class TestActiveXObjectConstruction(unittest.TestCase):
             """
         status, body = _render_page(source, "ax.asp")
         self.assertEqual(status, 200, body)
-        self.assertEqual(body.strip(), "function|true|false")
+        self.assertEqual(body.strip(), "function|true|False")
 
 
 if __name__ == "__main__":

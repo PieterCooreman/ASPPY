@@ -28,8 +28,10 @@ from .values import (
 #: Programmatic identifiers that must never leak into the JScript global scope.
 _HIDDEN_PREFIX = "_"
 
-#: Methods whose arguments are rendered the way JScript would render them
-#: (``Response.Write(true)`` must print ``true``, not ``-1``).
+#: Methods whose arguments are rendered the way IIS renders them: a JScript
+#: ``true`` reaches the COM call as a VARIANT bool and prints ``True`` (VB
+#: formatting, not ``true``), and a JScript array prints through its default
+#: member (``1,2``), not as a safe array.
 _DISPLAY_METHODS = {"write", "addheader", "appendtolog"}
 
 
@@ -534,7 +536,7 @@ def to_py(value, rt=None, display=False):
         return VBNull
     if isinstance(value, bool):
         if display:
-            return "true" if value else "false"
+            return "True" if value else "False"
         return -1 if value else 0
     if isinstance(value, (int, float)):
         return value
@@ -543,8 +545,12 @@ def to_py(value, rt=None, display=False):
     if isinstance(value, bytes):
         return value
     if isinstance(value, JSArray):
+        if display:
+            # `Response.Write([1,2])` prints "1,2" on IIS: the array reaches the
+            # COM call as a dispatch and Response.Write uses its default member.
+            return js_to_string(value)
         items = [to_py(v, rt) for v in value.to_pylist()]
-        arr = VBArray([len(items) - 1])
+        arr = JSArrayToVB([len(items) - 1])
         for i, item in enumerate(items):
             try:
                 arr.__vbs_index_set__(i, item)
@@ -558,7 +564,9 @@ def to_py(value, rt=None, display=False):
         # object, and the ASP object model wants the plain string.
         return value.value
     if isinstance(value, (JSFunction, NativeFunction)):
-        return value
+        # A function handed to VBScript has to be callable from there: IIS
+        # exposes it as a dispatch with a default member, we use a callable.
+        return js_callable(value, rt)
     if isinstance(value, JSObject):
         if display:
             return js_to_string(value)
@@ -592,6 +600,39 @@ class _DispatchObject:
         boolean stored from a page reads back as ``true``, not ``-1``."""
         return self._obj.get(js_to_string(key), rt)
 
+    # -- the hooks the VBScript engine calls for host members --------------
+    def _member_key(self, name):
+        """The JScript property name for a VBScript member reference.
+
+        VBScript hands over the name as the page wrote it (upper-cased by the
+        parser), while a JScript object is case-sensitive: IIS resolves the
+        name through IDispatch, which is not, so ``o.n`` finds ``n`` and
+        ``o.N`` does too.
+        """
+        name = str(name)
+        obj = self._obj
+        if name in obj.props:
+            return name
+        low = name.lower()
+        for key in obj.props:
+            if key.lower() == low:
+                return key
+        if isinstance(obj, JSArray) and low == "length":
+            return "length"
+        if low in ("tostring", "valueof"):
+            return low
+        return None
+
+    def _vbs_get_prop(self, name):
+        key = self._member_key(name)
+        if key is None:
+            raise AttributeError(name)
+        return _vbs_view(self._obj.get(key, self._rt), self._rt, this=self._obj)
+
+    def _vbs_set_prop(self, name, value):
+        key = self._member_key(name) or str(name)
+        self._obj.put(key, to_js(value, self._rt), self._rt)
+
     def __getattr__(self, name):
         value = self._obj.get(name, self._rt)
         if value is UNDEFINED:
@@ -603,3 +644,57 @@ class _DispatchObject:
 
     def __vbs_typename__(self):
         return "JScriptTypeInfo"
+
+
+def _vbs_view(value, rt, this=None):
+    """A JScript value as VBScript consumes it.
+
+    Functions become plain Python callables (VBScript calls them like a
+    ``Function``), everything else goes through :func:`to_py`.  The owning
+    object is passed as ``this`` so ``o.method()`` keeps its receiver.
+    """
+    if isinstance(value, (JSFunction, NativeFunction)):
+        return js_callable(value, rt, this=this)
+    return to_py(value, rt)
+
+
+def js_callable(value, rt, this=None, after=None):
+    """Wrap a JScript function so VBScript (or host code) can call it.
+
+    ``after`` runs once the call returns (in a ``finally``), which the ASP host
+    uses to re-mirror the JScript globals: a function that assigns a global
+    (``function bump() { counter++; }``) must be visible to the VBScript that
+    reads that global next.
+    """
+    receiver = rt.globals if this is None else this
+
+    def call(*args):
+        js_args = [to_js(a, rt) for a in args]
+        try:
+            return to_py(value.call(receiver, js_args), rt)
+        finally:
+            if after is not None:
+                try:
+                    after()
+                except Exception:
+                    pass
+
+    call.__name__ = getattr(value, "name", "") or "jsfunction"
+    return call
+
+
+class JSArrayToVB(VBArray):
+    """A JScript array seen from VBScript.
+
+    Indexing, ``UBound`` and ``For Each`` come from VBArray, so the ASP object
+    model keeps working; ``arr.length`` - the JScript member a mixed page
+    reads - used to be error 438 and is now reported like IIS does.
+    """
+
+    def _vbs_get_prop(self, name):
+        if str(name).upper() in ("LENGTH", "COUNT"):
+            try:
+                return self.ubound(1) + 1
+            except Exception:
+                return 0
+        raise AttributeError(name)

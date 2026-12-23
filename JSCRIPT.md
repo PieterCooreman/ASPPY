@@ -34,15 +34,34 @@ same docroot, with the same `Request` / `Response` / `Session` / `Application` /
 | Where | How | Notes |
 |---|---|---|
 | Whole page | `<%@ LANGUAGE="JScript" %>` | `JavaScript` and `JS` are accepted aliases. Without a directive the page is VBScript, as on IIS. |
-| One block | `<script runat="server" language="JScript"> … </script>` | `LANGUAGE` is required on a server-side block, like IIS. Runs after all inline `<% %>` code; its functions are hoisted first. |
+| One block | `<script runat="server" language="JScript"> … </script>` | `LANGUAGE` is required on a server-side block, like IIS. Runs where it stands when its language is the page's own, and before all inline code when it is the other language (see below). |
 | External block | `<script runat="server" language="JScript" src="inc/lib.js">` | Path is relative to the page, or to the docroot when it starts with `/`. |
 | Included file | `<!--#include file="x.inc" -->` | `#include` is textual, so a fragment without its own directive compiles in the **includer's** language. |
 
 Inline `<%= expr %>` expressions use the page language too. `<%@ LCID %>` and
 `<%@ CODEPAGE %>` apply to JScript pages exactly as they do to VBScript ones.
 
-A page that mixes languages is split into one compilation unit per language, run
-in source order:
+A page that mixes languages is split into one compilation unit per language. The
+order is the one IIS uses: a `<script runat="server">` block written in the
+**other** language runs before all inline code, while a block in the page's own
+language runs in document order with it.
+
+```asp
+<%@ LANGUAGE="VBScript" %>
+<% Response.Write "inline|" %>
+<script runat="server" language="VBScript">
+Response.Write "own language block|"
+</script>
+```
+```text
+inline|own language block|
+```
+
+Give that same block `language="JScript"` (and JScript syntax) and it runs first,
+before the inline code: `own language block|inline|`. Declarations still hoist
+across the page, so a function defined in a later block is callable from earlier
+code (functions and `Dim` names are declared at compile time, exactly as IIS
+does).
 
 ```asp
 <%@ LANGUAGE="VBScript" %>
@@ -126,6 +145,31 @@ objects, and correct `this` binding for method calls.
   them without the call still works.
 * **`parseInt` keeps the JScript octal rule**: `parseInt("010")` is 8 and
   `parseInt("08")` is 0, while `parseInt("010", 16)` is 16.
+* **Each language sees the other's values, not opaque wrappers.** VBScript can
+  read members of a JScript object or array - `shared.n`, `mk().length` - and
+  call a JScript function, so error 438 and error 450 do not happen on a mixed
+  page:
+
+  ```asp
+  <script runat="server" language="JScript">
+  var shared = {n: 5, twice: function (x) { return x * 2; }};
+  function mk() { return [10, 20]; }
+  </script>
+  <% Response.Write shared.n & "|" & shared.twice(4) & "|" & mk()(1) & "|" & mk().length %>
+  ```
+  ```text
+  5|8|20|2
+  ```
+* **A JScript call refreshes what VBScript sees.** After a VB-called JScript
+  function assigns a global (`function bump() { counter++; }`), the new value is
+  published back before the next VBScript statement reads it.
+* **`Response.Write` follows VARIANT rules.** A JScript array writes as its
+  elements `1,2` (not `VBArray(ubs=[1])`), and booleans write `True` / `False` -
+  the same text VBScript writes - while `null` and `undefined` write nothing.
+* **`Response.End()` stops the page, `finally` blocks included.** The abort
+  unwinds straight to the response (IIS behaviour); a `try { … } finally { … }`
+  around the call does not run its `finally`, and neither does one around
+  `Server.Transfer`.
 
 ## Known differences
 
@@ -136,6 +180,7 @@ objects, and correct `this` binding for method calls.
 | `VBArray` over a multi-valued field | `Request.Form("f")` is a String object whose `Count`/`Item` give the parts, so `new VBArray(...)` sees one element | Returns the SAFEARRAY of values |
 | `Document`/`Window` objects | Not provided (they are browser, not server, objects) | Same |
 | `$`-scoped JScript extensions (E4X, `Array.observe`, …) | Not implemented | JScript 5.8 has E4X; ASP pages rarely use it |
+| Extras the engine keeps | `JSON`, `Object.keys`, `Array.isArray`/`indexOf`/`map`/`forEach`/`every`/`some`/`filter`/`reduce`, `String.trim`, `Function.bind`, `toISOString` | JScript 5.8 predates ES5 and has none of these. Code that *tests* for them (`if (typeof JSON == "object")`) takes a different branch here than on IIS; code that just uses them works on this server and would fail on IIS |
 
 ### Collections and ADO from JScript
 

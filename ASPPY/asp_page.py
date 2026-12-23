@@ -37,8 +37,10 @@ class ScriptNode:
     src: str | None = None
     #: Absolute path of the SRC file, filled in once the docroot is known.
     src_path: str | None = None
-    #: True for <script runat="server"> blocks, which IIS runs after all
-    #: inline <% %> code (their functions are hoisted first).
+    #: True for <script runat="server"> blocks.  Their functions are hoisted
+    #: first; a block written in the page's own language runs in document order
+    #: with the inline code, one written in ANOTHER language runs before all of
+    #: it (both rules are IIS's, see ASPPageRunner / PR #30 review item 10).
     server_block: bool = False
     #: For a JScript unit: generated code line -> line in the .asp file.
     line_map: List[int] | None = None
@@ -430,6 +432,9 @@ def _split_server_scripts(text: str):
             "line": start_line,
             "language": language,
             "src": src.strip() if isinstance(src, str) else None,
+            # How many <% %> blocks precede this one: the parser puts the node
+            # back between them (see parse_asp_page).
+            "at": text.count("<%", 0, m.start()),
         })
         return ""
 
@@ -456,10 +461,11 @@ def parse_asp_page(text: str, page_language: str | None = None) -> List[object]:
     Implements IIS quirk: whitespace-only lines between consecutive shorthand
     expression blocks do not emit CR/LF (and indentation on those blank lines are dropped).
     """
-    # Server-side <SCRIPT RUNAT="Server"> blocks are code, not markup. IIS runs
-    # them AFTER all inline <% %> code (verified against IIS: inline output
-    # comes first, then each script block in source order), so they are pulled
-    # out here and appended as trailing script nodes.
+    # Server-side <SCRIPT RUNAT="Server"> blocks are code, not markup. They are
+    # pulled out of the text here and put back where they stood once the inline
+    # code is parsed: a block in the page's own language runs in document order
+    # with that code, one in the other language runs before all of it - both
+    # rules are IIS's, applied by order_units / the page runner.
     text, _server_scripts = _split_server_scripts(text)
 
     # The page directive's LANGUAGE decides how every inline <% %> block is
@@ -468,6 +474,10 @@ def parse_asp_page(text: str, page_language: str | None = None) -> List[object]:
     page_language = _page_language(text) or page_language or "vbscript"
 
     nodes: List[object] = []
+    #: nodes-list index for each <% %> block ordinal, where a server-side
+    #: <script> that stood before that block has to be inserted.
+    slots: dict = {}
+    block_no = 0
     pos = 0
     line = 1
     col = 1
@@ -519,6 +529,10 @@ def parse_asp_page(text: str, page_language: str | None = None) -> List[object]:
                 # else: drop
             else:
                 nodes.append(HtmlNode(html, html_start_line, html_start_col))
+
+        # Any server-side <script> that stood before this <% %> block goes in
+        # here, ahead of the block's own node.
+        slots[block_no] = len(nodes)
 
         if cur_is_directive:
             # ASP directive like: <%@ Language="VBScript" CODEPAGE=65001 LCID=1043 %>
@@ -578,15 +592,26 @@ def parse_asp_page(text: str, page_language: str | None = None) -> List[object]:
                 col += 1
 
         pos = end + 2
+        block_no += 1
 
-    # Append the server-side SCRIPT blocks last, matching IIS execution order.
+    # Server-side SCRIPT blocks were taken out of the text before it was
+    # parsed, so put each one back where it stood, using the ordinal of the
+    # <% %> block it preceded ("at"): a block in the page's own language then
+    # runs in document order with the inline code (IIS model), and a block in
+    # the other language is hoisted and run first by order_units / pre_run.
+    slots[block_no] = len(nodes)
+    pending = []
     for block in _server_scripts:
-        if block["code"].strip() or block.get("src"):
-            nodes.append(ScriptNode(block["code"], block["line"], 1,
-                                    language=block["language"],
-                                    src=block.get("src"),
-                                    server_block=True))
-
+        if not (block["code"].strip() or block.get("src")):
+            continue
+        pending.append((int(block.get("at", len(nodes)) or 0),
+                        ScriptNode(block["code"], block["line"], 1,
+                                   language=block["language"],
+                                   src=block.get("src"),
+                                   server_block=True)))
+    # Reverse document order, so blocks sharing a slot keep their order.
+    for at, node in reversed(pending):
+        nodes.insert(slots.get(at, len(nodes)), node)
     return nodes
 
 
@@ -597,8 +622,10 @@ def exec_asp_nodes(nodes, interpreter):
     single script unit (that is what makes ``<% If x Then %> ... <% End If %>``
     spanning several blocks work).  A page that mixes languages - inline
     VBScript plus a ``<script runat="server" language="JScript">`` block, or a
-    JScript page with a VBScript block - runs one unit per language, in source
-    order, after hoisting the definitions of the trailing server blocks.
+    JScript page with a VBScript block - runs one unit per language.  All the
+    definitions are hoisted first; then the blocks in the *other* language run,
+    then the page's own script (inline code and own-language blocks in document
+    order) - the order IIS uses, see :func:`order_units`.
     """
     units = split_units(nodes)
     if len(units) == 1 and units[0][0] == 'vbscript':
@@ -609,7 +636,7 @@ def exec_asp_nodes(nodes, interpreter):
     script_path = _current_script_path(interpreter)
     prehoist_units(units, interpreter, script_path)
 
-    for lang, unit_nodes, _is_server in units:
+    for lang, unit_nodes, _is_server in order_units(units):
         if lang == 'jscript':
             host = get_js_host(interpreter)
             code, line_map = build_jscript_unit(unit_nodes)
@@ -619,6 +646,31 @@ def exec_asp_nodes(nodes, interpreter):
         else:
             prog, src = compile_asp_nodes_cached(unit_nodes)
             exec_vbscript_program(prog, interpreter, vbs_src=src)
+
+
+def order_units(units):
+    """Order compilation units the way IIS executes them.
+
+    ``<script runat="server">`` blocks written in another language than the
+    page's run before the page's own script, wherever they sit in the file;
+    the page's own script (inline code plus its own-language server blocks)
+    keeps document order.  Reported as item 10 of the IIS comparison in
+    PR #30: a page that sets ``var jv = 11`` in a JScript block and reads it
+    from VBScript sees 11, not Empty.
+    """
+    page_lang = 'vbscript'
+    for lang, _nodes, is_server in units:
+        if not is_server:
+            page_lang = lang
+            break
+    else:
+        if units:
+            page_lang = units[0][0]
+
+    foreign = [u for u in units if u[2] and u[0] != page_lang]
+    if not foreign:
+        return units
+    return foreign + [u for u in units if not (u[2] and u[0] != page_lang)]
 
 
 def _current_script_path(interpreter) -> str:
@@ -673,6 +725,32 @@ def prehoist_units(units, interpreter, script_path: str) -> None:
                     interpreter.exec_stmt(stmt)
 
 
+def page_language_of(nodes, fallback: str = "vbscript") -> str:
+    """The engine of the page's own script.
+
+    Inline ``<% %>`` blocks and ``<%= %>`` expressions are compiled in the
+    page's language; a ``<script runat="server" language="...">`` block carries
+    its own, so it must never be used to infer the page's (a page that opens
+    with a JScript block is still a VBScript page).  Empty blocks are ignored:
+    a ``<%@ LANGUAGE=JScript %>`` page compiles the whitespace in front of the
+    directive into an empty VBScript node, which says nothing about the page.
+    """
+    def has_code(n):
+        code = getattr(n, 'code', None)
+        if code is not None:
+            return bool(code.strip())
+        return bool(getattr(n, 'expr', '') or '')
+
+    for n in nodes:
+        if isinstance(n, (ScriptNode, ExprNode)) and not getattr(n, 'server_block', False) \
+                and has_code(n):
+            return n.language or fallback
+    for n in nodes:
+        if isinstance(n, (ScriptNode, ExprNode)) and has_code(n):
+            return n.language or fallback
+    return fallback
+
+
 def split_units(nodes):
     """Group ASP nodes into per-language compilation units.
 
@@ -681,11 +759,7 @@ def split_units(nodes):
     expressions; blocks written in another language (or in a
     ``<script runat="server">`` tag) form their own units at their position.
     """
-    default_lang = 'vbscript'
-    for n in nodes:
-        if isinstance(n, (ScriptNode, ExprNode)):
-            default_lang = n.language or 'vbscript'
-            break
+    default_lang = page_language_of(nodes)
 
     units = []
     current = None

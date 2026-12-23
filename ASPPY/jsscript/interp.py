@@ -41,6 +41,17 @@ class _Return(Exception):
         self.value = value
 
 
+def _skips_finally(exc) -> bool:
+    """True for the exceptions that abort the page instead of failing it.
+
+    ``Response.End()`` (and a transfer) unwinds the script, and IIS does not
+    run ``finally`` blocks on the way out - the page is over, the response is
+    already flushed.  The marker attribute keeps this module from importing the
+    ASP object model just to name the exception.
+    """
+    return exc is not None and getattr(type(exc), "_asp_page_abort", False)
+
+
 # -- scopes ----------------------------------------------------------------
 def _obj_has(obj, name):
     """Is ``name`` reachable on a ``with`` object (own, inherited or hosted)?"""
@@ -408,7 +419,7 @@ class Interpreter:
                 self.exec_stmt(stmt.catch_body, catch_env)
         except BaseException as exc:      # includes control-flow completions
             pending = exc
-        if stmt.finally_body is not None:
+        if stmt.finally_body is not None and not _skips_finally(pending):
             try:
                 self.exec_stmt(stmt.finally_body, env)
             except BaseException as exc:
