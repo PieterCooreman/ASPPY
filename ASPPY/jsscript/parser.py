@@ -105,6 +105,12 @@ class Parser:
             return self.advance().value
         self.error("Expected identifier but found %s" % self._describe(self.tok))
 
+    def member_name(self):
+        """属性名：ES3 允许保留字出现在成员访问（obj.delete / obj.in / obj.super）。"""
+        if self.tok.kind == "ident" or self.tok.kind == "kw":
+            return self.advance().value
+        self.error("Expected identifier but found %s" % self._describe(self.tok))
+
     # -- entry point -------------------------------------------------------
     def parse_program(self) -> ast.Program:
         body = []
@@ -447,6 +453,7 @@ class Parser:
                 left = ast.Logical(matched, left, right, tok.line)
             else:
                 left = ast.Binary(matched, left, right, tok.line)
+        return left
 
     def parse_unary(self):
         tok = self.tok
@@ -488,7 +495,7 @@ class Parser:
         while True:
             if self.at_punct("."):
                 self.advance()
-                name = self.identifier()
+                name = self.member_name()
                 callee = ast.Member(callee, name, False, tok.line)
             elif self.at_punct("["):
                 self.advance()
@@ -506,7 +513,7 @@ class Parser:
         while True:
             if self.at_punct("."):
                 line = self.advance().line
-                name = self.identifier()
+                name = self.member_name()
                 expr = ast.Member(expr, name, False, line)
             elif self.at_punct("["):
                 line = self.advance().line

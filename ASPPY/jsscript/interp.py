@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 
+from ..vb_errors import VBScriptError
 from . import ast
 from .values import (
     DONT_ENUM, JSError, JSArray, JSFunction, JSObject, JSRegExp, NativeFunction,
@@ -383,11 +384,20 @@ class Interpreter:
         try:
             try:
                 self.exec_stmt(stmt.block, env)
-            except JSError as exc:
+            except (JSError, VBScriptError) as exc:
                 if stmt.catch_body is None:
                     raise
+                if isinstance(exc, JSError):
+                    caught = exc.value
+                else:
+                    # 桥接组件（ADODB/FSO 等）抛出的 VBScript 错误，包装成带
+                    # description/message 的 JS 错误对象，供 catch(e) 读取
+                    caught = JSObject(self.rt.object_prototype)
+                    desc = str(getattr(exc, "description", exc) or "")
+                    caught.props["description"] = desc
+                    caught.props["message"] = desc
                 catch_env = Env(env, rt=self.rt)
-                catch_env.vars[stmt.catch_param] = exc.value
+                catch_env.vars[stmt.catch_param] = caught
                 self._hoist(stmt.catch_body.body, catch_env)
                 self.exec_stmt(stmt.catch_body, catch_env)
         except BaseException as exc:      # includes control-flow completions

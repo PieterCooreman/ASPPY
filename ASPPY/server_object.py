@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import glob
+import io
 import os
 import re
 import shutil
@@ -2740,7 +2741,7 @@ class Folder:
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
             raise Exception("Path not found")
-        f = open(phys, 'w', encoding='latin-1', errors='replace', newline='')
+        f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)
 
     def Delete(self, force=False):
@@ -2853,6 +2854,27 @@ class FilesCollection:
             return sum(1 for e in os.scandir(self._path) if e.is_file())
         except Exception:
             return 0
+
+
+def _fso_open_text(phys: str, fmode: str, format: int = -2):
+    """Open a text file the way FSO would, honoring BOMs.
+
+    Reads sniff UTF-8 BOM / UTF-16 BOM first; a BOM-less file decodes as
+    UTF-8 (ASPPY renders UTF-8 throughout). Writes use UTF-8 without BOM.
+    The legacy ``format`` argument (TristateTrue/False/UseDefault) is a hint
+    only; real-world legacy ASP pages here are UTF-8.
+    """
+    if fmode == "r":
+        with open(phys, "rb") as fh:
+            data = fh.read()
+        if data[:3] == b"\xef\xbb\xbf":
+            text = data[3:].decode("utf-8", errors="replace")
+        elif data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = data.decode("utf-16", errors="replace")
+        else:
+            text = data.decode("utf-8", errors="replace")
+        return io.StringIO(text, newline="")
+    return open(phys, fmode, encoding="utf-8", errors="replace", newline="")
 
 
 class FileSystemObject:
@@ -3171,7 +3193,7 @@ class FileSystemObject:
         if parent and not os.path.isdir(parent):
             raise Exception("Path not found")
 
-        f = open(phys, fmode, encoding='latin-1', errors='replace', newline='')
+        f = _fso_open_text(phys, fmode, format)
         return TextStream(f)
 
     def CreateTextFile(self, filename, overwrite=True, unicode=False):
@@ -3181,5 +3203,5 @@ class FileSystemObject:
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
             raise Exception("Path not found")
-        f = open(phys, 'w', encoding='latin-1', errors='replace', newline='')
+        f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)

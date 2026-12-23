@@ -1316,7 +1316,7 @@ def _install_globals(rt):
         text = js_to_string(_arg(args, 0)).lstrip()
         radix = _arg(args, 1)
         sign = 1
-        if text[:1] in "+-":
+        if text and text[0] in "+-":
             if text[0] == "-":
                 sign = -1
             text = text[1:]
