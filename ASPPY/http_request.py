@@ -97,16 +97,13 @@ class NameValueCollection:
     def __js_index_get__(self, key):
         """JScript's view of a collection item.
 
-        IIS gives JScript the same collection item VBScript sees - with
-        ``.Count`` and ``.Item(i)`` - except that a key which is not there is
-        an Empty variant, which JScript reports as ``undefined`` (so
-        ``String(Request.QueryString("missing"))`` is "undefined", not "").
+        IIS gives JScript the collection item itself - even for a key that is
+        not there, where it is an EMPTY item rather than Empty: ``typeof`` is
+        "object", ``.Count`` is 0, ``String()`` is "undefined" and it compares
+        unequal to both ``null`` and ``undefined``.  The bridge turns an empty
+        IStringList into exactly that object.
         """
-        from .vm.values import VBEmpty
-        item = self.Item(key)
-        if not getattr(item, "_values", None):
-            return VBEmpty
-        return item
+        return self.Item(key)
 
     def __iter__(self):
         # For Each over collection yields keys
@@ -489,14 +486,15 @@ class Request:
         return "" if v is None else v
 
     def __js_index_get__(self, key):
-        """JScript: a key found in no collection is Empty (``undefined``)."""
-        from .vm.values import VBEmpty
+        """JScript: a key found in no collection is an empty item object.
+
+        Same shape as the per-collection item (see
+        ``NameValueCollection.__js_index_get__``): JScript tests a missing key
+        with ``== null`` / ``.Count``, and IIS gives it an object with
+        ``Count == 0`` whose text is "undefined".
+        """
         v = self.Item(key)
-        if v is None:
-            return VBEmpty
-        if isinstance(v, IStringList) and not v._values:
-            return VBEmpty
-        return v
+        return IStringList([]) if v is None else v
 
     @property
     def ClientCertificate(self):

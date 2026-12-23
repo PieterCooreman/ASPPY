@@ -402,6 +402,34 @@ class _StringListItem(JSStringObject):
             return self._values[index - 1]
         return UNDEFINED
 
+    def js_host_values(self):
+        """What ``new Enumerator(item)`` walks: the individual values."""
+        return list(self._values)
+
+
+class _MissingStringListItem(JSObject):
+    """The item JScript gets for a key that is in no collection.
+
+    IIS does not hand back ``undefined`` here; it hands back the collection
+    item, which is empty: ``typeof`` is "object", ``.Count`` is 0,
+    ``String(item)`` is "undefined" and it equals neither ``null`` nor
+    ``undefined``.  Pages rely on all four (``if (q == null)`` guards and
+    ``q.Count`` loops), so the empty item is modelled rather than faked with a
+    primitive.
+    """
+
+    def __init__(self, rt):
+        super().__init__(rt.object_prototype, "IStringList")
+        text = NativeFunction(lambda this, args: "undefined", rt, "toString")
+        self.props["Count"] = 0
+        self.props["Item"] = self
+        self.props["toString"] = text
+        self.props["valueOf"] = text
+
+    def js_host_call(self, this_value, args, rt):
+        # `Request.QueryString("missing")(1)` - nothing to index.
+        return UNDEFINED
+
 
 def string_list_object(value, rt):
     """JScript view of an ``IStringList``.
@@ -410,24 +438,18 @@ def string_list_object(value, rt):
     compares and renders as the joined string, but ``.Count`` and the 1-based
     ``.Item(i)`` are there too. Modelled as a String object so ``typeof`` is
     "object" like IIS, while ``String(x)``, ``x == "a, b"`` and ``x + ""`` all
-    keep working.
+    keep working.  An EMPTY item (missing key) is not a string at all - see
+    :class:`_MissingStringListItem`.
     """
+    if not getattr(value, "_values", None):
+        return _MissingStringListItem(rt)
     obj = _StringListItem(value, rt)
     values = obj._values
     obj.props["Count"] = len(values)
-
-    def item(this, args):
-        if not args:
-            return str(value)
-        try:
-            index = int(args[0])
-        except Exception:
-            return UNDEFINED
-        if 1 <= index <= len(values):
-            return values[index - 1]
-        return UNDEFINED
-
-    obj.props["Item"] = NativeFunction(item, rt, "Item")
+    # `Item` is a parameterised property on IIS, so JScript sees the item
+    # itself: `q.Item` renders as the value and `q.Item(1)` indexes it.  A
+    # plain method wrapper made `q.Item` a function, which no IIS page expects.
+    obj.props["Item"] = obj
     return obj
 
 

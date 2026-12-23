@@ -305,5 +305,109 @@ class TestDictionaryArrays(unittest.TestCase):
         self.assertEqual(body.strip(), "ab")
 
 
+class TestMissingRequestKey(unittest.TestCase):
+    """Item 8: a missing key is an empty item object, not `undefined`."""
+
+    def test_querystring_missing_key(self):
+        source = _JSCRIPT + """\
+            <%
+            var q = Request.QueryString("missing");
+            Response.Write(typeof q + "|" + q.Count + "|" + String(q) + "|");
+            Response.Write((q == null) + "|" + (q == undefined) + "|");
+            Response.Write((q == "undefined") + "|" + (q.Count == 0) + "|");
+            Response.Write(typeof q.Item + "|" + String(q.Item) + "|");
+            Response.Write(typeof q.Item(1));
+            %>
+            """
+        status, body = render_page(source, "missing_qs.asp")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(),
+                         "object|0|undefined|false|false|true|true|"
+                         "object|undefined|undefined")
+
+    def test_form_and_aggregate_request_agree(self):
+        source = _JSCRIPT + """\
+            <%
+            var f = Request.Form("nope");
+            var a = Request("nothere");
+            Response.Write(typeof f + "/" + f.Count + "/" + String(f) + "|");
+            Response.Write(typeof a + "/" + a.Count + "/" + String(a) + "|");
+            Response.Write((f == null) + "/" + (a == null));
+            %>
+            """
+        status, body = render_page(source, "missing_form.asp")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(),
+                         "object/0/undefined|object/0/undefined|false/false")
+
+    def test_present_key_is_unchanged(self):
+        source = _JSCRIPT + """\
+            <%
+            var q = Request.QueryString("id");
+            Response.Write(typeof q + "|" + q.Count + "|" + String(q) + "|");
+            Response.Write(q(1) + "|" + (q == "7, 8") + "|" + (q == null));
+            %>
+            """
+        status, body = render_page(source, "present_qs.asp", query="id=7&id=8")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(), "object|2|7, 8|7|true|false")
+
+    def test_vbscript_still_sees_an_empty_string(self):
+        # The JScript shape must not leak into VBScript, which prints "".
+        source = """\
+            <%
+            Response.Write "[" & Request.QueryString("missing") & "]|"
+            Response.Write CLng(Request.QueryString("missing") = "") & "|"
+            Response.Write Request.QueryString("missing").Count
+            %>
+            """
+        status, body = render_page(source, "missing_vb.asp")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(), "[]|-1|0")
+
+
+class TestRequestItemShape(unittest.TestCase):
+    """Item 9: Enumerator, `.Item` without the call, positional access."""
+
+    def test_enumerator_walks_the_values(self):
+        source = _JSCRIPT + """\
+            <%
+            var q = Request.QueryString("id");
+            var e = new Enumerator(q);
+            var out = [];
+            for (; !e.atEnd(); e.moveNext()) { out.push(e.item()); }
+            Response.Write(out.length + "|" + out.join(","));
+            %>
+            """
+        status, body = render_page(source, "enum_item.asp", query="id=7&id=8")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(), "2|7,8")
+
+    def test_item_is_the_value_not_a_function(self):
+        source = _JSCRIPT + """\
+            <%
+            var q = Request.QueryString("id");
+            Response.Write(typeof q.Item + "|" + String(q.Item) + "|");
+            Response.Write(q.Item(1) + "|" + q.Item(2));
+            %>
+            """
+        status, body = render_page(source, "item_shape.asp", query="id=7&id=8")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(), "object|7, 8|7|8")
+
+    def test_positional_key(self):
+        source = _JSCRIPT + """\
+            <%
+            Response.Write(String(Request.QueryString(1)) + "|");
+            Response.Write(Request.QueryString(1).Count + "|");
+            Response.Write(String(Request.Form(1)));
+            %>
+            """
+        status, body = render_page(source, "positional.asp", query="id=7&id=8",
+                                   method="POST", body=b"field=hello&field=world")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body.strip(), "7, 8|2|hello, world")
+
+
 if __name__ == "__main__":
     unittest.main()

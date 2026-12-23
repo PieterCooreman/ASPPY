@@ -147,7 +147,11 @@ class TestRecordsetFromJScript(unittest.TestCase):
 
 
 class TestRequestCollectionItem(unittest.TestCase):
-    """Defect 3: the item is an IStringList, and a missing key is Empty."""
+    """Defect 3: the item is an IStringList.
+
+    A key that is in no collection is still an item, not Empty - see
+    tests/test_jscript_parity.py, which pins the full shape IIS reports.
+    """
 
     def test_querystring_item(self):
         source = _JSCRIPT + """\
@@ -170,7 +174,7 @@ class TestRequestCollectionItem(unittest.TestCase):
             status, body = doc.render("qs.asp", query="id=7&id=8")
         self.assertEqual(status, 200, body)
         self.assertEqual(body.strip(),
-                         "object|2|7|8|7, 8|true|1|undefined|undefined|7, 8!")
+                         "object|2|7|8|7, 8|true|1|undefined|object|7, 8!")
 
     def test_form_item(self):
         source = _JSCRIPT + """\

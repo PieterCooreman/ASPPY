@@ -146,9 +146,18 @@ behave in VBScript:
 Request.QueryString("id")        // String object: typeof "object"
 Request.QueryString("id").Count  // 2 - one value per ?id=
 Request.QueryString("id").Item(1)// "7" (1-based), and ("id")(1) works too
+Request.QueryString("id").Item   // the item itself, not a function
 String(Request.QueryString("id"))// "7, 8" - values joined with ", "
-String(Request.QueryString("x")) // "undefined": a missing key is Empty
 Request.QueryString("id") + "!"  // "7, 8!" - the item converts to its text
+
+var q = Request.QueryString("x");// a key that is in no collection
+typeof q                         // "object"  - an empty item, not undefined
+q.Count                          // 0
+String(q)                        // "undefined"
+q == null                        // false, and q == undefined is false too
+new Enumerator(Request.QueryString("id"))  // walks "7", "8" (the values)
+Request.QueryString(1)           // positional: the first key's item
+Request("x")                     // same shape across QueryString/Form/Cookies
 
 var rs = conn.Execute("SELECT name, qty, note FROM t");
 rs("name").Value        // "alpha"  - rs("f") is the ADO Field, as on IIS
