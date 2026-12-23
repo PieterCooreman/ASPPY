@@ -6,51 +6,20 @@ import time
 import threading
 import secrets
 
+from .application import ApplicationContents, _CaseInsensitiveDict
 
-class SessionContents:
-    def __init__(self, backing: dict):
-        self._d = backing
 
-    def _norm(self, key):
-        return str(key).lower()
-
-    @property
-    def Count(self):
-        return len(self._d)
-
-    def Remove(self, key):
-        k = self._norm(key)
-        if k in self._d:
-            del self._d[k]
-
-    def RemoveAll(self):
-        self._d.clear()
-
-    def Item(self, key):
-        # A MISSING key reads as Empty; a key explicitly set to Null reads back
-        # as Null, exactly as on IIS. (This used to flatten Null to Empty, so
-        # `Session("x") = Null` then `IsNull(Session("x"))` was False here and
-        # True on IIS.)
-        from .vm.values import VBEmpty
-        v = self._d.get(self._norm(key), VBEmpty)
-        if v is None:
-            return VBEmpty
-        return v
-
-    def __vbs_index_get__(self, key):
-        return self.Item(key)
+class SessionContents(ApplicationContents):
+    """Session.Contents: names, positions and Remove work as in Application."""
 
     def __vbs_index_set__(self, key, value):
         from .vm.values import VBEmpty
         v = VBEmpty if value is None else value
-        self._d[self._norm(key)] = v
-
-    def __iter__(self):
-        return iter(self._d)
+        self._d[key] = v    # keeps the spelling of the name
 
 
 class Session:
-    def __init__(self, cookie_id: str, session_id: int, backing: dict, timeout_minutes: int = 20):
+    def __init__(self, cookie_id: str, session_id: int, backing: _CaseInsensitiveDict, timeout_minutes: int = 20):
         # cookie_id is the value stored in the ASP_PY_SESSIONID cookie (our session key).
         # session_id mimics Classic ASP's Session.SessionID (numeric).
         self._cookie_id = str(cookie_id)
@@ -61,7 +30,7 @@ class Session:
         self._last_access = time.time()
         self.Contents = SessionContents(self._backing)
         self._static_objects = {}
-        from ASPPY.application import StaticObjectsCollection
+        from .application import StaticObjectsCollection
         self.StaticObjects = StaticObjectsCollection(self._static_objects)
         self._lcid = 0
         # ASPPY renders as UTF-8, so 65001 is the default code page.
@@ -197,7 +166,7 @@ class SessionStore:
 
             cookie_id = new_id_fn()
             numeric_sid = self._alloc_session_id()
-            backing = {}
+            backing = _CaseInsensitiveDict()
             sess = Session(cookie_id, numeric_sid, backing)
             self._sessions[str(cookie_id)] = sess
             self._numeric_ids.add(numeric_sid)

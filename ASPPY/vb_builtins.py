@@ -251,6 +251,8 @@ def IsObject(expression):
     from .adodb import ADOConnection, ADORecordset, ADOCommand
     if isinstance(expression, (VBClassInstance, ADOConnection, ADORecordset, ADOCommand)): return True
     if expression is None: return False
+    # A Request value (IStringList) is an object, even when the key is missing.
+    if getattr(expression.__class__, '__vbs_scalar__', None) is not None: return True
     if isinstance(expression, (str, int, float, bool, Decimal, _dt.date, _dt.datetime)): return False
     # A Byte() SafeArray is an array, not an object (IsObject = False on IIS).
     if isinstance(expression, (bytes, bytearray)): return False

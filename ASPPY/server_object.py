@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import html
 import glob
 import io
@@ -14,7 +15,8 @@ from typing import Any, cast
 import mimetypes
 import datetime
 
-from .vb_runtime import vbs_cstr, VBScriptRuntimeError, VBScriptCOMError
+from .http_request import _iis_url_encode
+from .vb_runtime import join_surrogates, vbs_cstr, VBScriptRuntimeError, VBScriptCOMError
 from .vb_errors import VBScriptError, RUNTIME_ERRORS, raise_runtime
 from .vm.values import VBNull
 
@@ -1027,6 +1029,16 @@ class Server:
         raise VBScriptCOMError(-2147221005,
                                "006~ASP 0177~Server.CreateObject failed~800401f3")
 
+    def _create_object(self, progid):
+        """VBScript's own CreateObject: 429 where Server.CreateObject gives
+        the ASP 0177 error."""
+        try:
+            return self.CreateObject(progid)
+        except VBScriptCOMError as e:
+            if e.number == -2147221005:
+                raise VBScriptCOMError(429, "ActiveX component can't create object") from None
+            raise
+
     def HTMLEncode(self, s):
         # The Server methods report Type mismatch (13) for Null, not Invalid use
         # of Null (94) as the VBScript string functions do. Verified against IIS.
@@ -1034,15 +1046,27 @@ class Server:
             raise VBScriptCOMError(13, "Type mismatch")
         # VBScript coerces Empty/Nothing/Null to an empty string in most
         # string contexts; avoid leaking sentinel reprs like "VBEmpty".
-        t = vbs_cstr(s)
-        return t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+        t = vbs_cstr(s).split('\x00', 1)[0]     # a NUL ends the string on IIS
+        t = t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+        if t.isascii():
+            return t
+        # IIS writes everything above ASCII as a numeric entity (&#233;),
+        # whatever the code page of the page is.
+        return join_surrogates(t).encode('ascii', 'xmlcharrefreplace').decode('ascii')
 
     def URLEncode(self, s):
         # Type mismatch (13), matching Server.HTMLEncode - see note there.
         if s is VBNull:
             raise VBScriptCOMError(13, "Type mismatch")
-        # Use '+' for spaces like typical URL encoding
-        return urllib.parse.quote_plus(vbs_cstr(s))
+        return _iis_url_encode(vbs_cstr(s).split('\x00', 1)[0])
+
+    def URLPathEncode(self, s):
+        # Undocumented but present on IIS: escapes spaces (as %20), '%' and
+        # everything above ASCII, and leaves the URL's own punctuation alone.
+        if s is VBNull:
+            raise VBScriptCOMError(13, "Type mismatch")
+        t = join_surrogates(vbs_cstr(s).split('\x00', 1)[0])
+        return urllib.parse.quote(t, safe="/?:@&=+$,;#!~*'()[]|", errors='replace')
 
     def MapPath(self, path):
         if path is VBNull:
@@ -1336,6 +1360,9 @@ class VBScriptRegExpSubMatches:
 
 
 class VBScriptRegExpMatch:
+    # `Response.Write matches(0)` and `matches(0) & "!"` read the matched text.
+    __vbs_default__ = 'Value'
+
     def __init__(self, value: str, first_index: int, length: int, groups: list[str]):
         self.Value = value
         self.FirstIndex = int(first_index)
@@ -1362,6 +1389,65 @@ class VBScriptRegExpMatches:
         return iter(self._matches)
 
 
+# \w, \d, \s and their opposites as character ranges, for use inside [...].
+_RX_CLASS = {
+    'w': r'A-Za-z0-9_',
+    'd': r'0-9',
+    's': r' \t\n\r\f\v',
+    'W': r'\x00-/:-@\[-\^`{-\U0010ffff',
+    'D': r'\x00-/:-\U0010ffff',
+    'S': r'\x00-\x08\x0e-\x1f!-\U0010ffff',
+}
+
+
+@functools.lru_cache(maxsize=512)
+def _translate_regexp(pattern: str, multiline: bool) -> str:
+    """Rewrite the parts of a VBScript pattern that Python reads differently.
+
+    Measured on IIS 10:
+      * \\w \\d \\s \\b know ASCII only, so \\w does not match "e acute"
+      * $ matches at the very end only, not before a final line break; with
+        MultiLine it also matches before a CR LF pair
+    """
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    in_class = False
+    while i < n:
+        ch = pattern[i]
+        if ch == '\\' and i + 1 < n:
+            nxt = pattern[i + 1]
+            if in_class and nxt in _RX_CLASS:
+                # A '-' next to \w is a plain character, as in [\w-\.]. It must
+                # not turn into a range with the expanded class.
+                if out[-1] == '-':
+                    out[-1] = r'\-'
+                out.append(_RX_CLASS[nxt])
+                if pattern.startswith('-', i + 2):
+                    out.append(r'\-')
+                    i += 1
+            elif not in_class and nxt in 'wWdDsSbB':
+                out.append('(?a:\\' + nxt + ')')
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        if in_class:
+            in_class = ch != ']'
+        elif ch == '[':
+            in_class = True
+            # A ']' right after '[' or '[^' is a literal for Python.
+            for lead in ('[^]', '[]', '[^'):
+                if pattern.startswith(lead, i):
+                    ch = lead
+                    break
+        elif ch == '$':
+            ch = r'(?=[\r\n]|\Z)' if multiline else r'\Z'
+        out.append(ch)
+        i += len(pattern[i:i + 3]) if ch == '[^]' else (2 if ch in ('[]', '[^') else 1)
+    return ''.join(out)
+
+
 class VBScriptRegExp:
     """Minimal VBScript.RegExp shim (enough for common legacy apps)."""
 
@@ -1380,7 +1466,8 @@ class VBScriptRegExp:
         if bool(self.MultiLine):
             flags |= re.MULTILINE
         try:
-            return re.compile(vbs_cstr(self.Pattern), flags)
+            return re.compile(
+                _translate_regexp(vbs_cstr(self.Pattern), bool(self.MultiLine)), flags)
         except Exception as e:
             raise Exception(f"RegExp pattern error: {e}")
 
@@ -2073,6 +2160,13 @@ class TextStream:
         self._line = 1
         self._col = 1
 
+    def _require_input(self):
+        """Error 62 when a read starts at the end of the file, like IIS.
+
+        This includes ReadAll on an empty file."""
+        if self.AtEndOfStream:
+            raise VBScriptCOMError(62, "Input past end of file")
+
     def Close(self):
         if self._f is None:
             return
@@ -2126,6 +2220,7 @@ class TextStream:
         n = int(characters)
         if n <= 0:
             return ""
+        self._require_input()
         s = self._f.read(n)
         self._track(s)
         return s
@@ -2133,6 +2228,7 @@ class TextStream:
     def ReadAll(self):
         if self._f is None:
             return ""
+        self._require_input()
         s = self._f.read()
         self._track(s)
         return s
@@ -2140,6 +2236,7 @@ class TextStream:
     def ReadLine(self):
         if self._f is None:
             return ""
+        self._require_input()
         s = self._f.readline()
         self._track(s)
         if s.endswith("\r\n"):
@@ -2542,7 +2639,7 @@ class File:
 
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
-            raise Exception("Path not found")
+            raise VBScriptCOMError(76, "Path not found")
 
         f = open(phys, fmode, encoding='utf-8', newline='')
         return TextStream(f)
@@ -2740,7 +2837,7 @@ class Folder:
             raise Exception("CreateTextFile: file already exists")
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
-            raise Exception("Path not found")
+            raise VBScriptCOMError(76, "Path not found")
         f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)
 
@@ -2778,14 +2875,14 @@ class Folder:
         phys = os.path.join(self.Path, vbs_cstr(filename).strip())
         phys = os.path.abspath(phys)
         if not os.path.isfile(phys):
-            raise Exception("GetFile: not found")
+            raise VBScriptCOMError(53, "File not found")
         return File(phys)
 
     def GetFolder(self, foldername):
         phys = os.path.join(self.Path, vbs_cstr(foldername).strip())
         phys = os.path.abspath(phys)
         if not os.path.isdir(phys):
-            raise Exception("GetFolder: not found")
+            raise VBScriptCOMError(76, "Path not found")
         return Folder(phys)
 
     def CreateFolder(self, name):
@@ -2937,7 +3034,8 @@ class FileSystemObject:
         if os.path.commonpath([self._root, phys_pat]) != self._root:
             raise Exception("FileSystemObject: path outside sandbox")
 
-        matches = glob.glob(phys_pat)
+        # An existing path is not a pattern, also when its name holds [ or ].
+        matches = [phys_pat] if os.path.exists(phys_pat) else glob.glob(phys_pat)
         out = []
         for m in matches:
             m2 = os.path.abspath(m)
@@ -2974,14 +3072,14 @@ class FileSystemObject:
             raise Exception("Folder already exists")
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
-            raise Exception("Path not found")
+            raise VBScriptCOMError(76, "Path not found")
         os.mkdir(phys)
         return Folder(phys)
 
     def DeleteFolder(self, folder, force=False):
         _pat, matches = self._resolve_pattern(folder)
-        if not matches:
-            return
+        if not any(os.path.isdir(m) for m in matches):
+            raise VBScriptCOMError(76, "Path not found")
         for m in matches:
             if not os.path.isdir(m):
                 continue
@@ -2999,8 +3097,8 @@ class FileSystemObject:
 
     def DeleteFile(self, filespec, force=False):
         _pat, matches = self._resolve_pattern(filespec)
-        if not matches:
-            return
+        if not any(os.path.isfile(m) for m in matches):
+            raise VBScriptCOMError(53, "File not found")
         for m in matches:
             if not os.path.isfile(m):
                 continue
@@ -3019,7 +3117,7 @@ class FileSystemObject:
     def CopyFile(self, source, destination, overwrite=True):
         _pat, sources = self._resolve_pattern(source)
         if not sources:
-            raise Exception("CopyFile: source not found")
+            raise VBScriptCOMError(53, "File not found")
 
         dest_phys = self._resolve(destination)
         dest_is_dir = os.path.isdir(dest_phys) or vbs_cstr(destination).strip().endswith(('\\', '/'))
@@ -3027,7 +3125,7 @@ class FileSystemObject:
             raise Exception("CopyFile: destination must be a folder")
 
         if dest_is_dir and not os.path.isdir(dest_phys):
-            raise Exception("CopyFile: destination folder not found")
+            raise VBScriptCOMError(76, "Path not found")
 
         for src in sources:
             if dest_is_dir:
@@ -3042,14 +3140,14 @@ class FileSystemObject:
     def MoveFile(self, source, destination):
         _pat, sources = self._resolve_pattern(source)
         if not sources:
-            raise Exception("MoveFile: source not found")
+            raise VBScriptCOMError(53, "File not found")
 
         dest_phys = self._resolve(destination)
         dest_is_dir = os.path.isdir(dest_phys) or vbs_cstr(destination).strip().endswith(('\\', '/'))
         if len(sources) > 1 and not dest_is_dir:
             raise Exception("MoveFile: destination must be a folder")
         if dest_is_dir and not os.path.isdir(dest_phys):
-            raise Exception("MoveFile: destination folder not found")
+            raise VBScriptCOMError(76, "Path not found")
 
         for src in sources:
             if dest_is_dir:
@@ -3063,7 +3161,7 @@ class FileSystemObject:
         src = self._resolve(source)
         dst = self._resolve(destination)
         if not os.path.isdir(src):
-            raise Exception("CopyFolder: source not found")
+            raise VBScriptCOMError(76, "Path not found")
         if os.path.exists(dst):
             if not bool(overwrite):
                 raise Exception("CopyFolder: destination exists")
@@ -3077,7 +3175,7 @@ class FileSystemObject:
         src = self._resolve(source)
         dst = self._resolve(destination)
         if not os.path.isdir(src):
-            raise Exception("MoveFolder: source not found")
+            raise VBScriptCOMError(76, "Path not found")
         parent = os.path.dirname(dst)
         if parent and not os.path.isdir(parent):
             raise Exception("MoveFolder: destination parent not found")
@@ -3088,7 +3186,7 @@ class FileSystemObject:
 
     def GetBaseName(self, path):
         b = os.path.basename(vbs_cstr(path).replace('\\', os.sep))
-        return os.path.splitext(b)[0]
+        return b.rpartition('.')[0] if '.' in b else b
 
     def GetDriveName(self, path):
         p = vbs_cstr(path).strip()
@@ -3129,14 +3227,8 @@ class FileSystemObject:
     def GetExtensionName(self, path):
         p = vbs_cstr(path).replace('\x00', '')
         b = os.path.basename(p.replace('\\', os.sep))
-        ext = os.path.splitext(b)[1]
-        if ext.startswith('.'):
-            ext = ext[1:]
-        ext = ext.strip()
-        if ext:
-            ext = "".join(ch for ch in ext if ch.isalnum())
-        ext = ext.strip(".")
-        return ext
+        # Everything after the last dot: ".htaccess" has extension "htaccess".
+        return b.rpartition('.')[2].strip() if '.' in b else ""
 
     def GetFileName(self, path):
         return os.path.basename(vbs_cstr(path).replace('\\', os.sep))
@@ -3163,13 +3255,13 @@ class FileSystemObject:
     def GetFile(self, path):
         phys = self._resolve(path)
         if not os.path.isfile(phys):
-            raise Exception("GetFile: not found")
+            raise VBScriptCOMError(53, "File not found")
         return File(phys)
 
     def GetFolder(self, path):
         phys = self._resolve(path)
         if not os.path.isdir(phys):
-            raise Exception("GetFolder: not found")
+            raise VBScriptCOMError(76, "Path not found")
         return Folder(phys)
 
     def OpenTextFile(self, filename, iomode=1, create=False, format=-2):
@@ -3187,11 +3279,14 @@ class FileSystemObject:
             raise Exception("OpenTextFile: invalid iomode")
 
         if (not os.path.exists(phys)) and (not bool(create)) and fmode == 'r':
-            raise Exception("OpenTextFile: file not found")
+            parent = os.path.dirname(phys)
+            if parent and not os.path.isdir(parent):
+                raise VBScriptCOMError(76, "Path not found")
+            raise VBScriptCOMError(53, "File not found")
 
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
-            raise Exception("Path not found")
+            raise VBScriptCOMError(76, "Path not found")
 
         f = _fso_open_text(phys, fmode, format)
         return TextStream(f)
@@ -3202,6 +3297,6 @@ class FileSystemObject:
             raise Exception("CreateTextFile: file already exists")
         parent = os.path.dirname(phys)
         if parent and not os.path.isdir(parent):
-            raise Exception("Path not found")
+            raise VBScriptCOMError(76, "Path not found")
         f = open(phys, 'w', encoding='utf-8', errors='replace', newline='')
         return TextStream(f)

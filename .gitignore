@@ -40,4 +40,5 @@ Thumbs.db
 # www_test runtime output (written when the test pages run)
 www_test/_ado_stream_test.tmp
 www_test/_sqlite_regression.db*
+www_test/_iis_objects.db*
 www_test/_to_delete/

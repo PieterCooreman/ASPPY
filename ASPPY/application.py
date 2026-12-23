@@ -34,6 +34,21 @@ class _CaseInsensitiveDict:
     def clear(self):
         self._store.clear()
 
+    def key_for(self, key):
+        """The stored name for `key`, or None.
+
+        A number is a 1-based position, as in Session.Contents(1). ASPPY has
+        always stored `Session(5) = x` under the name "5", so an entry with
+        that name goes first.
+        """
+        if key in self:
+            return self._store[str(key).lower()][0]
+        if isinstance(key, (int, float)) and not isinstance(key, bool):
+            i = int(round(key))
+            if 1 <= i <= len(self._store):
+                return self.keys()[i - 1]
+        return None
+
     def keys(self):
         return [original for original, _ in self._store.values()]
 
@@ -50,8 +65,17 @@ class ApplicationContents:
         return len(self._d)
 
     def Remove(self, key):
-        if key in self._d:
-            del self._d[key]
+        name = self._d.key_for(key)
+        if name is not None:
+            del self._d[name]
+
+    def Key(self, index):
+        """Name of the entry at a 1-based position."""
+        keys = self._d.keys()
+        i = int(index)
+        if i < 1 or i > len(keys):
+            raise IndexError("Index out of range")
+        return keys[i - 1]
 
     def RemoveAll(self):
         self._d.clear()
@@ -59,7 +83,8 @@ class ApplicationContents:
     def Item(self, key):
         # Missing key -> Empty; a stored Null reads back as Null, like IIS.
         from .vm.values import VBEmpty
-        v = self._d.get(key, VBEmpty)
+        name = self._d.key_for(key)
+        v = VBEmpty if name is None else self._d.get(name, VBEmpty)
         if v is None:
             return VBEmpty
         return v
