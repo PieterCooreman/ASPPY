@@ -1,0 +1,166 @@
+typeof Request
+typeof Response.Write
+typeof Session
+typeof Request.QueryString
+Request.QueryString.Count
+Request.QueryString("id").Count
+Request.QueryString("id")(1)+"|"+Request.QueryString("id").Item(2)
+String(Request.QueryString("id"))
+Request.QueryString("ID")+""
+Request.QueryString("one")+1
+Request.QueryString("one")*2
+Request.QueryString("one")===5
+Request.QueryString("one")=="5"
+Request.QueryString("empty")+"|"
+Request.QueryString("empty").Count
+Request.QueryString("empty")==""
+String(Request.QueryString("empty")).length
+Request.QueryString("one").length
+String(Request.QueryString("one")).length
+Request.QueryString("one").replace
+Request.QueryString("one").Item+""
+Request.QueryString("one").Item()+""
+Request.QueryString("one")(1)+""
+typeof Request.QueryString("one")(1)
+typeof Request.QueryString("one").Item(1)
+Request.QueryString("one")(2)
+Request.QueryString.Item("one")+""
+Request.QueryString(1)+""
+Request.QueryString.Key(1)
+Request.QueryString+""
+String(Request.QueryString)
+Request.QueryString("acc")+""
+if(Request.QueryString("nope"))1;else 2
+Request.QueryString("nope").Count
+Request.QueryString("nope")+""
+Request.QueryString("nope")(1)
+Request("one")+""
+Request("nope")+""
+Request("nope").Count
+Request("one").Count
+Request.Form.Count
+Request.Form("x")+""
+Request.Form("x").Count
+Request.Form+""
+Request.Cookies("nope")+""
+Request.Cookies("nope").HasKeys
+Request.Cookies.Count
+Request.ServerVariables("REQUEST_METHOD")+""
+typeof Request.ServerVariables("REQUEST_METHOD")
+Request.ServerVariables("NOPE_X")+""
+Request.TotalBytes
+typeof Request.TotalBytes
+var s="";for(var e=new Enumerator(Request.QueryString);!e.atEnd();e.moveNext())s+=e.item()+";";s
+var s="";for(var e=new Enumerator(Request.QueryString("id"));!e.atEnd();e.moveNext())s+=e.item()+";";s
+Session("nope")
+typeof Session("nope")
+Session("a")=1;Session("a")
+Session("a")=1;Session("A")+1
+Session("s")="x";typeof Session("s")
+Session("b")=true;Session("b")
+Session("n")=null;Session("n")
+Session("u")=undefined;typeof Session("u")
+Session("d")=1.5;Session("d")
+Session("dt")=new Date(2020,0,31);typeof Session("dt")
+Session("o")={x:5};Session("o").x
+Session("ar")=[1,2,3];Session("ar").length
+Session("ar")=[1,2,3];Session("ar").join("-")
+Session.Contents("a")=2;Session("a")
+Session.Contents.Item("a")
+Session("a")=3;Session.Contents.Remove("a");typeof Session("a")
+Session.Timeout
+Session.Timeout=30;Session.Timeout
+typeof Session.SessionID
+Session("a")+=1;Session("a")
+Session("c")=1;Session("c")++;Session("c")
+Session("c")=1;Session("c")+=5;Session("c")
+Session.a
+Application.Lock();Application("pz")=7;Application.UnLock();Application("pz")
+Application("pz")=7;Application.Contents.Remove("pz");typeof Application("pz")
+typeof Application("nope")
+Server.HTMLEncode("<a href='x'>&\"\u00e9</a>")
+Server.HTMLEncode(5)
+Server.URLEncode("a b&c/\u00e9")
+Server.URLEncode("a.b-c_d")
+typeof Server.MapPath("x")
+Server.ScriptTimeout
+Server.ScriptTimeout=100;Server.ScriptTimeout
+server.htmlencode("<")
+response.Buffer
+Response.Buffer
+Response.Status
+Response.ContentType
+Response.Charset
+Response.Expires
+Response.IsClientConnected
+Response.CodePage
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",1);d.Count
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",1);d("k")
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",1);d.Item("k")
+var d=Server.CreateObject("Scripting.Dictionary");d("k")=3;d("k")+1
+var d=Server.CreateObject("Scripting.Dictionary");d.Item("k")=3;d.Item("k")
+var d=Server.CreateObject("Scripting.Dictionary");typeof d("zz")
+var d=Server.CreateObject("Scripting.Dictionary");d("zz");d.Count
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",{x:1});d("k").x
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",[1,2]);d("k").length
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",function(){return 6});d("k")()
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",1);d.Exists("k")
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("k",1);d.Add("k",2)
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("a",1);d.Add("b",2);new VBArray(d.Keys()).toArray().join()
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("a",1);d.Add("b",2);new VBArray(d.Items()).toArray().length
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("a",1);typeof d.Keys()
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("a",1);var v=new VBArray(d.Keys());v.lbound()+"|"+v.ubound()+"|"+v.dimensions()+"|"+v.getItem(0)
+var d=Server.CreateObject("Scripting.Dictionary");d.Add("a",1);d.Add("b",2);var s="";for(var e=new Enumerator(d);!e.atEnd();e.moveNext())s+=e.item();s
+var d=new ActiveXObject("Scripting.Dictionary");d.CompareMode=1;d.Add("K",1);d.Exists("k")
+var d=new ActiveXObject("Scripting.Dictionary");d.add("K",1);d.count
+var d=new ActiveXObject("Scripting.Dictionary");d.Add("a",1);d.Remove("a");d.Count
+new VBArray([1,2])
+new Enumerator([1,2]).atEnd()
+var e=new Enumerator([1,2]);e.item()
+var f=new ActiveXObject("Scripting.FileSystemObject");f.FileExists("c:\\nope.txt")
+var f=new ActiveXObject("Scripting.FileSystemObject");f.GetExtensionName("a.txt")
+var f=new ActiveXObject("Scripting.FileSystemObject");f.GetBaseName("a.txt")
+var f=new ActiveXObject("Scripting.FileSystemObject");f.OpenTextFile("c:\\nope\\nope.txt")
+var f=new ActiveXObject("Scripting.FileSystemObject");f.FileExists(Server.MapPath("jsp_asp.asp"))
+var r=new ActiveXObject("VBScript.RegExp");r.Pattern="a";r.Global=true;r.Replace("aba","x")
+var r=new ActiveXObject("VBScript.RegExp");r.Pattern="a";r.Execute("aba").Count
+var r=new ActiveXObject("VBScript.RegExp");r.Pattern="b";r.Execute("aba")(0).Value+r.Execute("aba").Item(0).FirstIndex
+rs("qty")+1
+rs("qty").Value
+rs("QTY").Name
+rs("qty")==3
+rs("qty")===3
+typeof rs("qty").Value
+rs("n").Value
+rs("n").Value===null
+rs("n")==null
+rs("n")+""
+rs("s")+"!"
+rs("s").Value.length
+String(rs("s")).toUpperCase()
+rs("s").length
+rs(0).Value
+rs(1).Name
+rs.Fields.Count
+rs.Fields(0).Name
+rs.Fields.Item("s").Value
+rs("dt").Value
+typeof rs("dt").Value
+new Date(rs("dt").Value).getTime()
+new Date(rs("dt")).getTime()
+rs("dt")+""
+rs("f").Value
+rs("b").Value
+typeof rs("b").Value
+rs("nofield").Value
+rs.EOF
+rs.BOF
+rs.RecordCount
+rs.State
+if(rs("n").Value)1;else 2
+rs("s")=="txt"
+var s="";for(var e=new Enumerator(rs.Fields);!e.atEnd();e.moveNext())s+=e.item().Name+",";s
+rs("s").Value="new";rs("s").Value
+rs("s")="nw2";rs("s").Value
+rs.MoveNext();rs.EOF
+rs("qty").Value

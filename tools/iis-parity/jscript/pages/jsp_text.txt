@@ -1,0 +1,165 @@
+"abc".charAt(1)
+"abc".charAt(9)
+"abc".charCodeAt(1)
+"abc".charCodeAt(9)
+"abc"[1]
+"abc".length
+"abc".concat(1,null)
+"abcabc".indexOf("c")
+"abcabc".indexOf("c",3)
+"abcabc".indexOf("z")
+"abc".indexOf("")
+"abc".indexOf("a",-5)
+"abcabc".lastIndexOf("c")
+"abcabc".lastIndexOf("c",4)
+"abcdef".slice(1,3)
+"abcdef".slice(-2)
+"abcdef".slice(3,1)
+"abcdef".substring(3,1)
+"abcdef".substring(-2,2)
+"abcdef".substring(2)
+"abcdef".substr(1,2)
+"abcdef".substr(-2)
+"abcdef".substr(-2,1)
+"abcdef".substr(2)
+"abcdef".substr(1,-1)
+"a,b,c".split(",").length
+"a,b,c".split(",",2)
+"abc".split("")
+"abc".split()
+"a1b2c".split(/\d/)
+"a1b2c".split(/(\d)/)
+",a,".split(",").length
+",a,".split(/,/).length
+"a,,b".split(/,/).length
+"".split(",").length
+"".split("").length
+"abc".toUpperCase()
+"\u00c0\u00c9\u00df".toUpperCase()
+"ABC".toLowerCase()
+"a".localeCompare("b")
+"b".localeCompare("a")
+"a".localeCompare("a")
+"a".localeCompare("B")
+"aXbX".replace("X","-")
+"aXbX".replace(/X/g,"-")
+"abc".replace("b","[$&]")
+"abc".replace(/b/,"[$`|$']")
+"john smith".replace(/(\w+) (\w+)/,"$2 $1")
+"abc".replace(/b/,"$$")
+"abc".replace(/(b)/,"$2")
+"abc".replace(/b/,function(m,i,s){return m+i+s})
+"abc".replace(/(b)(x)?/,function(m,a,b){return typeof b})
+"abc".replace("b",function(m){return m.toUpperCase()})
+"abc".replace(/z*/g,"-")
+"a.b".replace(".","\\")
+"abc".match(/b/).index
+"abc".match(/z/)
+"a1b2".match(/\d/g)
+"a1b2".match(/([a-z])(\d)/)
+"a1b2".match(/([a-z])(\d)/).input
+"abc".search(/c/)
+"abc".search("z")
+"x".anchor("n")
+"x".bold()
+"x".link("u")
+"x".fontcolor("red")
+"x".sub()+"x".sup()+"x".big()+"x".small()+"x".strike()+"x".blink()+"x".fixed()+"x".italics()+"x".fontsize(3)
+String.fromCharCode(72,105)
+String.fromCharCode(65601)
+String(null)
+String(123.50)
+String([1,[2,3]])
+String(true)
+new String("abc").length
+var s=new String("ab");s.x=1;s.x
+var s="ab";s.x=1;s.x
+/a/.test("cat")
+/^b/m.test("a\nb")
+/^b/.test("a\nb")
+/A/i.test("a")
+/./.test("\n")
+/\s/.test("\u00a0")
+/\w/.test("\u00e9")
+/\bfoo\b/.test("a foo b")
+/(a)|(b)/.exec("b")
+/(a)|(b)/.exec("b")[1]===""
+typeof /(a)|(b)/.exec("b")[1]
+/(?:a)(b)/.exec("ab")
+/a(?=b)/.exec("ab")[0]
+/a(?!b)/.exec("abac").index
+/a{2,3}/.exec("aaaa")[0]
+/a+?/.exec("aaa")[0]
+/(\w)\1/.exec("hello")[0]
+/[^a-c]+/.exec("abcdef")[0]
+/\x41\u0042/.test("AB")
+/[\d-]+/.exec("a1-2")[0]
+/a|ab/.exec("abc")[0]
+/((a)|b)*/.exec("ab")
+/(z)((a+)?(b+)?(c))*/.exec("zaacbbbcac")
+/[]/.test("a")
+/[^]/.test("a")
+/\//.source
+/a/gi.toString()
+String(/a\/b/)
+/a/g.global
+/a/.ignoreCase
+/a/m.multiline
+var r=/a/g;r.exec("aa");r.lastIndex
+var r=/a/g;r.exec("aa");r.exec("aa");r.exec("aa")
+var r=/a/;r.exec("ba");r.lastIndex
+var r=/a/g;r.test("ba");r.lastIndex
+var r=/a/g;r.test("a");r.test("a")
+/(b)(c)/.exec("abcd");RegExp.$1+RegExp.$2
+/(b)/.exec("abc");RegExp.leftContext+"|"+RegExp.rightContext+"|"+RegExp.lastMatch
+/b/.exec("abc");RegExp.index
+/b/.exec("abc");RegExp.lastIndex
+/b/.exec("abc").lastIndex
+new RegExp("a+","g").source
+new RegExp("\\d").test("5")
+new RegExp("(")
+new RegExp("a","x")
+new RegExp(/a/g).global
+var r=/a/;r.compile("b","i");r.test("B")
+RegExp("a").test("a")
+/a/("cat")
+[3,1,2].sort()
+[10,9,1].sort()
+[10,9,1].sort(function(a,b){return a-b})
+["b",undefined,"a"].sort()
+[1,2,3].reverse()
+[1,2].concat(3,[4,5],[[6]]).length
+[1,2,3].join()
+[1,2,3].join("")
+[null,undefined,1].join("-")
+[1,2,3].slice(1)
+[1,2,3].slice(-2,-1)
+var a=[1,2,3,4];a.splice(1,2)
+var a=[1,2,3,4];a.splice(1,2);a
+var a=[1,2,3];a.splice(1,0,"x","y");a
+var a=[1,2,3];a.splice(1);a
+var a=[1,2,3];a.splice(-1,1);a
+[1].push(2,3)
+var a=[1];a.push(2);a
+[1,2].pop()
+[].pop()
+[1,2].shift()
+[].shift()
+[1,2].unshift(0)
+var a=[1];a.unshift(5,6);a
+var a=[];a[5]=1;a.length
+var a=[1,2,3];a.length=1;a
+var a=[1,2,3];a["1"]
+var a=[1];a.foo=2;a.length
+var a=[1];a[-1]=2;a.length
+new Array(3).length
+new Array("3").length
+new Array(1,2).length
+Array(2).join("x")
+new Array(-1)
+[1,2].toString()
+[[1,2],[3]].toString()
+[1,2] instanceof Array
+[1,2].constructor===Array
+var a=[1,2];var s="";a.x=1;for(var k in a)s+=k;s
+[1,2,3].toLocaleString()

@@ -1,0 +1,14 @@
+1 = ERR 450
+2 = 
+3 = 
+4 = 1
+5 = 1E+21
+6 = 0,1
+7 = True
+8 = 1,2
+9 = Fri Jan 31 00:00:00 UTC+0100 2020
+10 = [object Object]
+11 = function(){return 1}
+12 = 5
+13 = 
+14 = x

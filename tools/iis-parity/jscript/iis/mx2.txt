@@ -1,0 +1,37 @@
+V1;A1;
+1 = late
+2 = 3
+3 = unknown
+4 = 1+b
+5 = null
+6 = date
+7 = 0
+8 = Long
+9 = Double
+10 = String
+11 = Null
+12 = Empty
+13 = Boolean
+14 = JScriptTypeInfo
+15 = JScriptTypeInfo
+16 = JScriptTypeInfo
+17 = JScriptTypeInfo
+18 = Double
+sub5;19 = undefined
+20 = number
+21 = 9
+22 = 7
+23 = Double
+24 = Long
+25 = 5
+26 = 5
+27 = 3
+28 = IStringList
+29 = ERR 1234
+30 = 1,5
+31 = Waar
+32 = Fri Jan 31 00:00:00 UTC+0100 2020
+33 = 1
+
+END
+J1;

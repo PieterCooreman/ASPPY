@@ -1,0 +1,76 @@
+nosuch
+nosuch()
+var u;u.x
+var u=null;u.x
+var u;u.x=1
+var u;u()
+var o={};o.f()
+"abc".foo()
+new 5
+var o={};new o()
+1 in 5
+({}) instanceof 5
+throw new Error("m")
+throw new Error(5,"d")
+throw "str"
+nosuchset=4;nosuchset
+new Array(-1)
+(1).toFixed(99)
+(1).toString(99)
+decodeURIComponent("%C3")
+new RegExp("[")
+eval("var")
+eval("1 +")
+eval("if(")
+eval("var a=;")
+eval("a b")
+eval("'abc")
+eval("{")
+eval("}")
+(function(){eval("return 1")})()
+(function(){eval("break")})()
+eval("var class=1")
+eval("var let=1;let")
+eval("for(;;")
+eval("/abc")
+eval("(1")
+eval("[1")
+eval("x=>1")
+eval("`a`")
+eval("1..toString()")
+eval("var a=1 var b=2")
+new Function("return (")
+Object.prototype.valueOf.call(null)
+Function.prototype.call.call(5)
+Array.prototype.join.call({length:2,0:"a",1:"b"},"-")
+Array.prototype.slice.call({length:2,0:"a",1:"b"},1)
+Array.prototype.push.call({length:0},1)
+String.prototype.toUpperCase.call(5)
+Number.prototype.toString.call("5")
+Date.prototype.getTime.call({})
+RegExp.prototype.exec.call({},"a")
+var e=new Error("m");e.message+e.name+e.number+typeof e.description
+var e=new Error(5,"d");e.number+e.message+e.description
+var e=new Error();e.message+"|"+e.description
+new Error("m").toString()
+String(new Error("m"))
+String(new TypeError("m"))
+new TypeError("m") instanceof Error
+new TypeError("m").name
+var z;try{nosuch}catch(e){z=e.name}z
+var z;try{nosuch}catch(e){z=e.number}z
+var z;try{nosuch}catch(e){z=e instanceof ReferenceError}z
+var z;try{null.x}catch(e){z=e.name+e.number}z
+var z;try{eval("(")}catch(e){z=e.name}z
+var z;try{new RegExp("(")}catch(e){z=e.name}z
+var z;try{decodeURI("%")}catch(e){z=e.name}z
+var z;try{new Array(-1)}catch(e){z=e.name}z
+var z;try{var q;q()}catch(e){z=e.name}z
+var z;try{throw {number:7}}catch(e){z=e.number}z
+Server.CreateObject("No.Such.Thing")
+new ActiveXObject("No.Such.Thing")
+Server.NoSuchMember
+Server.NoSuchMethod()
+Response.NoSuch=1
+var z;try{null.x}catch(e){z=typeof e.description+typeof e.message}z
+var z;try{Server.CreateObject("No.Such.Thing")}catch(e){z=typeof e.number}z
