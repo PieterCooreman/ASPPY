@@ -13,6 +13,8 @@ import random
 import time
 import urllib.parse
 
+from ..vb_runtime import VBScriptRuntimeError
+
 from .values import (
     DONT_ENUM, JSError, JSArray, JSBooleanObject, JSFunction, JSNumberObject,
     JSObject, JSRegExp, JSStringObject, NativeFunction, NULL, UNDEFINED,
@@ -1124,9 +1126,22 @@ def _install_errors(rt):
 
         def ctor_fn(this, args):
             obj = JSObject(proto, "Error")
-            message = _arg(args, 0)
-            obj.define("message", "" if message is UNDEFINED else js_to_string(message))
             obj.define("name", name)
+            # JScript's `Error(number, description)`: with two arguments the
+            # first is the Windows error number, so `new Error(5, "d")` reads
+            # number 5 and message/description "d".  With one argument it is
+            # the message and `number` stays undefined, as on IIS.
+            if len(args) >= 2:
+                number = to_integer(args[0])
+                text = js_to_string(args[1]) if args[1] is not UNDEFINED else ""
+                obj.define("number", number)
+                obj.define("description", text)
+                obj.define("message", text)
+            else:
+                message = _arg(args, 0)
+                text = "" if message is UNDEFINED else js_to_string(message)
+                obj.define("message", text)
+                obj.define("description", text)
             return obj
 
         fn = NativeFunction(ctor_fn, rt, name, 1, ctor=lambda args: ctor_fn(None, args))
@@ -1330,6 +1345,11 @@ def _install_globals(rt):
         if text[:2].lower() == "0x" and (strip_radix or r == 16):
             text = text[2:]
             r = 16
+        elif strip_radix and len(text) > 1 and text[0] == "0":
+            # JScript kept the original octal rule when no radix is given:
+            # parseInt("010") is 8 and parseInt("08") is 0 (the parse stops at
+            # the first invalid octal digit).  ES5 dropped this.
+            r = 8
         digits = "0123456789abcdefghijklmnopqrstuvwxyz"[:r]
         value = 0
         consumed = 0
@@ -1374,20 +1394,23 @@ def _install_globals(rt):
 
     rt.eval_function = NativeFunction(_eval, rt, "eval", 1)
 
-    def _active_x_object(this, args):
-        name = js_to_string(_arg(args, 0))
+    def _create_object(name):
         hook = getattr(rt, "asp_create_object", None)
-        if hook is not None:
+        if hook is None:
+            raise JSError(rt.error_object(
+                "Error", "Automation server can't create object: %s" % name))
+        try:
             return hook(name)
-        raise JSError(rt.error_object(
-            "Error", "Automation server can't create object: %s" % name))
+        except VBScriptRuntimeError as exc:
+            # Keep the COM number IIS reports (0x800401F3 for an unknown
+            # ProgID) so `catch (e) { e.number }` sees the real value.
+            raise JSError(rt.host_error(exc)) from None
+
+    def _active_x_object(this, args):
+        return _create_object(js_to_string(_arg(args, 0)))
 
     def _get_object(this, args):
-        name = js_to_string(_arg(args, 0)) if args else ""
-        hook = getattr(rt, "asp_create_object", None)
-        if hook is not None:
-            return hook(name)
-        raise JSError(rt.error_object("Error", "Automation server can't create object: %s" % name))
+        return _create_object(js_to_string(_arg(args, 0)) if args else "")
 
     def _script_engine_version(this, args):
         return 5

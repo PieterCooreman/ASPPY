@@ -112,6 +112,20 @@ objects, and correct `this` binding for method calls.
 
   Syntax errors report `Microsoft JScript compilation error` with the same line
   mapping. Compile errors in a `src=` block name the missing file.
+* **ASP and COM failures are catchable.** `try { Server.CreateObject("No.Such") }
+  catch (e) {}` keeps the page alive, as on IIS; `e.number` carries the
+  Windows error number (`-2147221005` for an unknown ProgID, `-2146823279` for
+  an undefined variable) and `e.description` the text. `new Error(5, "d")` sets
+  that number and message, while `new Error("m")` leaves `number` undefined.
+* **`Session("n")++` and `Session("n") += 1` compile.** The compound and
+  increment forms work on a default-member target, not just plain assignment.
+* **Objects survive a collection round trip.** `Session("o") = {x: 5}` reads
+  back with its properties (and keeps JScript types, so a stored `true` is
+  `true`, not `-1`), for `Application` and `Scripting.Dictionary` too.
+* **`Dictionary.Keys()` / `.Items()` are callable** and return arrays; reading
+  them without the call still works.
+* **`parseInt` keeps the JScript octal rule**: `parseInt("010")` is 8 and
+  `parseInt("08")` is 0, while `parseInt("010", 16)` is 16.
 
 ## Known differences
 

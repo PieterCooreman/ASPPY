@@ -12,6 +12,7 @@ import re
 from collections import OrderedDict
 
 from ..ast_nodes import Ident
+from ..vb_runtime import VBScriptRuntimeError
 from ..vm.values import VBEmpty
 from .asp_bridge import (
     HostObject, JScriptError, compilation_error_from_js, error_from_js, to_js,
@@ -150,7 +151,11 @@ class AspScriptHost:
             raise JSError(self.rt.error("Server object is not available"))
         try:
             obj = server.CreateObject(js_to_string(progid))
-        except Exception as exc:
+        except VBScriptRuntimeError as exc:
+            # Keep the COM failure (0x800401F3 for an unknown ProgID) so that
+            # `catch (e)` sees the number IIS reports.
+            raise JSError(self.rt.host_error(exc)) from None
+        except Exception:
             raise JSError(self.rt.error(
                 "Automation server can't create object: %s" % progid)) from None
         return to_js(obj, self.rt)

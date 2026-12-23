@@ -156,11 +156,23 @@ class HostObject(JSObject):
             return self._default_method(lower)
         real = self._resolve(key)
         if real is None:
-            return UNDEFINED
-        try:
-            value = getattr(self.target, real)
-        except Exception:
-            return UNDEFINED
+            # Some bridged objects resolve members lazily through __getattr__
+            # (a JScript object written to Session and read back), so dir()
+            # cannot see them; ask the object itself as a last resort.
+            if key.startswith(_HIDDEN_PREFIX):
+                return UNDEFINED
+            js_get = getattr(self.target, "__js_get__", None)
+            if js_get is not None:
+                return js_get(key, self.rt)
+            try:
+                value = getattr(self.target, key)
+            except Exception:
+                return UNDEFINED
+        else:
+            try:
+                value = getattr(self.target, real)
+            except Exception:
+                return UNDEFINED
         # VBEmpty/VBNull/VBNothing are sentinels that happen to be callable;
         # they must reach JScript as undefined/null, not as native functions.
         if value is VBNull or value is VBNothing:
@@ -228,6 +240,13 @@ class HostObject(JSObject):
         return wrapper
 
     def put(self, key, value, rt=None):
+        js_put = getattr(self.target, "__js_put__", None)
+        if js_put is not None:
+            # The target is a JScript object (round-tripped through Session or
+            # a Dictionary): keep the value as a JS value so `o.flag = true`
+            # reads back as `true` and not as VBScript's -1.
+            js_put(key, value, self.rt)
+            return
         py_value = to_py(value, self.rt)
         setter = getattr(self.target, "__vbs_index_set__", None)
         real = self._resolve(key)
@@ -412,6 +431,21 @@ def string_list_object(value, rt):
     return obj
 
 
+class JSVBArray(JSArray):
+    """The JScript view of a VBScript safe array.
+
+    COM members that VBScript reads as properties are methods from JScript -
+    ``d.Keys()`` and ``d.Items()`` - so calling such an array hands it back
+    unchanged; plain indexing, ``length`` and ``new Enumerator(...)`` work as
+    they do for any array.
+    """
+
+    __slots__ = ()
+
+    def js_host_call(self, this_value, args, rt):
+        return self
+
+
 def to_js(value, rt, _seen=None):
     """Convert a Python/ASP value into a JScript value."""
     if value is None or value is VBNull:
@@ -450,7 +484,7 @@ def to_js(value, rt, _seen=None):
             obj.props[str(k)] = to_js(v, rt)
         return obj
     if isinstance(value, VBArray):
-        arr = JSArray(rt.array_prototype)
+        arr = JSVBArray(rt.array_prototype)
         try:
             upper = value.ubound(1)
         except Exception:
@@ -526,6 +560,15 @@ class _DispatchObject:
 
     def __vbs_index_set__(self, key, value):
         self._obj.put(js_to_string(key), to_js(value, self._rt), self._rt)
+
+    def __js_put__(self, key, value, rt):
+        """Assignment straight from JScript: no Variant round trip."""
+        self._obj.put(js_to_string(key), value, rt)
+
+    def __js_get__(self, key, rt):
+        """Member read straight from JScript: no Variant round trip, so a
+        boolean stored from a page reads back as ``true``, not ``-1``."""
+        return self._obj.get(js_to_string(key), rt)
 
     def __getattr__(self, name):
         value = self._obj.get(name, self._rt)

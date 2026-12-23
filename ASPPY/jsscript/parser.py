@@ -414,9 +414,10 @@ class Parser:
             if not isinstance(left, (ast.Ident, ast.Member)):
                 # `Session("k") = v` - assigning through a default member is not
                 # ECMAScript, but IIS's ASP flavour of JScript accepts it, so
-                # the ASP pipeline enables it (asp_mode).
+                # the ASP pipeline enables it (asp_mode).  The compound forms
+                # (`Session("n") += 1`) are accepted there too.
                 if not (self.asp_mode and isinstance(left, ast.Call)
-                        and len(left.args) == 1 and op == "="):
+                        and len(left.args) == 1):
                     self.error("Invalid assignment target", tok)
             return ast.Assign(op, left, right, tok.line)
         return left
@@ -463,7 +464,8 @@ class Parser:
         if tok.kind == "punct" and tok.value in ("++", "--"):
             self.advance()
             target = self.parse_unary()
-            if not isinstance(target, (ast.Ident, ast.Member)):
+            if not isinstance(target, (ast.Ident, ast.Member)) and \
+                    not self._asp_call_target(target):
                 self.error("Invalid increment/decrement target", tok)
             return ast.Update(tok.value, True, target, tok.line)
         if tok.kind == "kw" and tok.value in ("typeof", "void", "delete"):
@@ -473,10 +475,16 @@ class Parser:
         tok = self.tok
         if tok.kind == "punct" and tok.value in ("++", "--") and not self._newline_before():
             self.advance()
-            if not isinstance(expr, (ast.Ident, ast.Member)):
+            if not isinstance(expr, (ast.Ident, ast.Member)) and \
+                    not self._asp_call_target(expr):
                 self.error("Invalid increment/decrement target", tok)
             return ast.Update(tok.value, False, expr, tok.line)
         return expr
+
+    def _asp_call_target(self, node):
+        """``Session("n")++`` - a default-member target, ASP flavour only."""
+        return (self.asp_mode and isinstance(node, ast.Call)
+                and len(node.args) == 1)
 
     def parse_left_hand_side(self):
         if self.at_kw("new"):

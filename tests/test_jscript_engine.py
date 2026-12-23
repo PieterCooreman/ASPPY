@@ -349,7 +349,10 @@ class TestNumbers(JsTestCase):
             ('parseInt("42px")', 42.0),
             ('parseInt("0x1f")', 31.0),
             ('parseInt("1f", 16)', 31.0),
-            ('parseInt("08")', 8.0),
+            # JScript kept the octal rule for a leading 0 when no radix is given:
+        # "010" is 8 and "08" is 0 (the parse stops at the 8). ES5 differs.
+        ('parseInt("08")', 0.0),
+        ('parseInt("010")', 8.0),
             ('parseInt("z", 36)', 35.0),
             ('parseFloat("3.14abc")', 3.14),
             ('parseFloat(".5")', 0.5),

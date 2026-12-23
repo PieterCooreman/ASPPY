@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 
 from ..vb_errors import VBScriptError
+from ..vb_runtime import VBScriptRuntimeError
 from . import ast
 from .values import (
     DONT_ENUM, JSError, JSArray, JSFunction, JSObject, JSRegExp, NativeFunction,
@@ -658,6 +659,12 @@ class Interpreter:
             # the way JScript does instead of leaking a Python traceback.
             raise JSError(self.rt.error_object(
                 "RangeError", "Out of stack space")) from None
+        except (VBScriptError, VBScriptRuntimeError) as exc:
+            # An ASP/COM failure (`Server.CreateObject("No.Such")`, a missing
+            # file, a duplicate Dictionary key) is catchable from JScript.
+            raise JSError(self.rt.host_error(exc),
+                          js_line=self.current_line,
+                          js_file=self.filename) from None
         finally:
             self.call_stack.pop()
             self.current_line = saved_line
@@ -673,10 +680,20 @@ class Interpreter:
                 raise JSError(self.rt.error_object("RangeError", "Out of stack space"))
             try:
                 return ctor.construct(args)
+            except (VBScriptError, VBScriptRuntimeError) as exc:
+                # `new ActiveXObject("No.Such")` must be catchable as well.
+                raise JSError(self.rt.host_error(exc),
+                              js_line=node.line,
+                              js_file=self.filename) from None
             finally:
                 self.depth -= 1
         if hasattr(ctor, "js_host_construct"):
-            return ctor.js_host_construct(args, self.rt)
+            try:
+                return ctor.js_host_construct(args, self.rt)
+            except (VBScriptError, VBScriptRuntimeError) as exc:
+                raise JSError(self.rt.host_error(exc),
+                              js_line=node.line,
+                              js_file=self.filename) from None
         raise JSError(self.rt.type_error(
             "'%s' is not a constructor" % self._callee_name(node.callee)))
 

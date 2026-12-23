@@ -9,6 +9,25 @@ from .values import (
     NULL, UNDEFINED, JSParseError, js_to_string, to_integer,
 )
 
+#: HRESULTs JScript uses for its own failures, mirrored from the error name.
+#: ``e.number`` is the signed 32-bit view of these, so an undefined variable
+#: reads -2146823279 the way IIS reports it.
+_ERROR_NUMBERS = {
+    "Error": 0x800A139E,
+    "ReferenceError": 0x800A1391,
+    "TypeError": 0x800A138F,
+    "RangeError": 0x800A1393,
+    "SyntaxError": 0x800A03EA,
+    "URIError": 0x800A1395,
+    "EvalError": 0x800A1394,
+}
+
+
+def to_signed(number):
+    """Windows error number as the signed integer JScript exposes."""
+    number = int(number) & 0xFFFFFFFF
+    return number - 0x100000000 if number >= 0x80000000 else number
+
 
 class Runtime:
     """Holds the global object and prototype objects for one script context.
@@ -65,10 +84,17 @@ class Runtime:
             "URIError": self.uri_error_prototype,
         }.get(name, self.error_prototype)
 
-    def error_object(self, name, message):
+    def error_object(self, name, message, number=None):
         obj = JSObject(self._proto_for(name), "Error")
         obj.define("name", name)
         obj.define("message", message if message is not None else "")
+        # JScript errors carry the Windows error number and a duplicate of the
+        # text in `description`, which legacy code prints and logs.  A caught
+        # `'x' is undefined` reads -2146823279 (0x800A1391) on IIS.
+        if number is None:
+            number = _ERROR_NUMBERS.get(name, _ERROR_NUMBERS["Error"])
+        obj.define("number", to_signed(number))
+        obj.define("description", message if message is not None else "")
         return obj
 
     def error(self, message):
@@ -91,6 +117,29 @@ class Runtime:
 
     def internal_error(self, message):
         return self.error_object("Error", "Internal JScript error: %s" % message)
+
+    def host_error(self, exc):
+        """Turn an ASP/COM failure into a catchable JScript Error object.
+
+        IIS lets JScript catch COM and ASP errors - ``try { Server.CreateObject
+        ("No.Such") } catch (e) {}`` - so a host exception must arrive as a
+        throwable value, not as a page-level 500.  The Windows error number
+        becomes ``e.number`` and the text fills ``message`` and ``description``.
+        """
+        defn = getattr(exc, "error_def", None)
+        number = getattr(defn, "number", None) or getattr(exc, "number", None)
+        description = getattr(exc, "description", None) or js_to_string(exc)
+        # Errors raised by the object model are plain COM errors, not one of
+        # the named JavaScript error classes.
+        obj = self.error_object("Error", description)
+        if number:
+            number = int(number)
+            if 0 < number < 0x10000:
+                # VBScript/COM errors travel as HRESULT 0x800A0000 + n, so the
+                # Dictionary's duplicate key (457) reads -2146827831 in JScript.
+                number += 0x800A0000
+            obj.define("number", to_signed(number))
+        return obj
 
     # -- helpers -----------------------------------------------------------
     def make_regexp(self, pattern, flags):
